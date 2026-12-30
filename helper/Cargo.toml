@@ -1,0 +1,26 @@
+[package]
+name = "glowbar-helper"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The part of Glowbar that runs inside Windows Explorer"
+publish = false
+
+[lib]
+name = "helper"
+crate-type = ["cdylib"]
+
+[features]
+# Only for trying out changes without restarting Explorer. Never on in a release.
+dev = []
+
+[dependencies]
+windows-core = "0.101"
+windows-collections = "0.101"
+windows-future = "0.101"
+windows-link = "0.101"
+windows-reference = "0.101"
+windows-time = "0.101"
+
+[build-dependencies]
+windows-bindgen = "0.104"
