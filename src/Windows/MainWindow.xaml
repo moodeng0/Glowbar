@@ -1,0 +1,161 @@
+<Window x:Class="Glowbar.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Glowbar"
+        Title="Glowbar" Width="1000" Height="716" MinWidth="860" MinHeight="560"
+        Icon="/Assets/logo.ico"
+        WindowStartupLocation="CenterScreen" Background="Transparent"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        Foreground="{StaticResource Text}" UseLayoutRounding="True">
+
+    <!-- Hides the normal Windows title bar so we can draw our own -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="52" GlassFrameThickness="-1" UseAeroCaptionButtons="False"
+                      ResizeBorderThickness="6" CornerRadius="0"/>
+    </WindowChrome.WindowChrome>
+
+    <Grid x:Name="Root" Background="{StaticResource Tint}">
+
+        <!-- Soft light on the glass. It follows the color you pick. -->
+        <Grid x:Name="Glow" IsHitTestVisible="False" ClipToBounds="True">
+            <Grid.CacheMode>
+                <!-- It has no sharp edges, so a small picture of it is enough. That keeps dragging smooth. -->
+                <BitmapCache RenderAtScale=".25"/>
+            </Grid.CacheMode>
+            <Ellipse Width="900" Height="620" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-320,-330,0,0">
+                <Ellipse.Fill>
+                    <RadialGradientBrush>
+                        <GradientStop x:Name="GlowTop" Offset="0"/>
+                        <GradientStop x:Name="GlowTopEdge" Offset="1"/>
+                    </RadialGradientBrush>
+                </Ellipse.Fill>
+            </Ellipse>
+            <Ellipse Width="820" Height="560" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-340,-300">
+                <Ellipse.Fill>
+                    <RadialGradientBrush>
+                        <GradientStop x:Name="GlowBottom" Offset="0"/>
+                        <GradientStop x:Name="GlowBottomEdge" Offset="1"/>
+                    </RadialGradientBrush>
+                </Ellipse.Fill>
+            </Ellipse>
+        </Grid>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="52"/>
+                <RowDefinition/>
+                <RowDefinition Height="62"/>
+            </Grid.RowDefinitions>
+
+            <!-- Title bar -->
+            <DockPanel LastChildFill="False">
+                <Image Source="/Assets/logo.png" Width="32" Height="32" Margin="24,0,8,0" VerticalAlignment="Center"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock Text="Glowbar" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Height="36">
+                    <Button Style="{StaticResource WindowButton}" Click="Settings_Click" ToolTip="Settings"
+                            AutomationProperties.Name="Settings">
+                        <Path Data="M0,2.5 H16 M0,8 H16 M0,13.5 H16 M11,0 V5 M5,5.5 V10.5 M9,11 V16"
+                              Stroke="{StaticResource Text}" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Width="16" Height="16"/>
+                    </Button>
+                    <Button Style="{StaticResource WindowButton}" Content="&#xE921;" Click="Minimize_Click"
+                            AutomationProperties.Name="Minimize"/>
+                    <Button x:Name="MaximizeButton" Style="{StaticResource WindowButton}" Content="&#xE922;" Click="Maximize_Click"
+                            AutomationProperties.Name="Maximize"/>
+                    <Button Style="{StaticResource WindowButton}" Content="&#xE8BB;" Click="Close_Click"
+                            AutomationProperties.Name="Close"/>
+                </StackPanel>
+            </DockPanel>
+
+            <Grid Grid.Row="1" Margin="28,8,28,18">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/>
+                    <ColumnDefinition Width="28"/>
+                    <ColumnDefinition Width="316"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Left side: a picture of your taskbar, and finished looks -->
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <TextBlock Text="Your taskbar" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock Text="Try anything. The real one waits for Apply." Foreground="{StaticResource TextSoft}"
+                                   Margin="10,0,12,0" VerticalAlignment="Center"/>
+                        <Border Height="1" Background="{StaticResource Hairline}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <!-- Filled in by MainWindow.xaml.cs -->
+                    <UniformGrid x:Name="LookButtons" DockPanel.Dock="Bottom" Columns="3" Margin="-5,-3,-5,-2"/>
+                    <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,8">
+                        <TextBlock Text="Looks" FontSize="15" FontWeight="SemiBold"/>
+                        <TextBlock Text="A finished look in one click" Foreground="{StaticResource TextSoft}" Margin="10,0,12,0" VerticalAlignment="Center"/>
+                        <Border Height="1" Background="{StaticResource Hairline}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <Grid>
+                        <local:SoftShadow/>
+                        <local:BarPicture x:Name="Preview" IsBig="True"/>
+                    </Grid>
+                </DockPanel>
+
+                <!-- Right side: make your own. The margins leave room for knobs and outlines at the edges. -->
+                <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" Focusable="False" Margin="-12,0,-16,0">
+                    <StackPanel Margin="12,0,16,0">
+                        <DockPanel Margin="0,0,0,9">
+                            <TextBlock Text="Style" FontSize="15" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                            <Border Height="1" Background="{StaticResource Hairline}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <UniformGrid x:Name="StyleButtons" Columns="4" Margin="-5,-3,-5,0"/>
+
+                        <DockPanel Margin="0,14,0,10">
+                            <TextBlock Text="Shape" FontSize="15" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                            <Border Height="1" Background="{StaticResource Hairline}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <Border Height="34" CornerRadius="7" Background="#40000000" Padding="2" Margin="0,0,0,10">
+                            <UniformGrid Columns="2">
+                                <RadioButton x:Name="FullChoice" Content="Full width" Style="{StaticResource Segment}" Checked="Shape_Checked"/>
+                                <RadioButton x:Name="FloatingChoice" Content="Floating" Style="{StaticResource Segment}" Checked="Shape_Checked"/>
+                            </UniformGrid>
+                        </Border>
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock Text="Corners" Width="60" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CornerText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
+                            <local:SmoothSlider x:Name="CornerSlider" LargeChange="4" SmallChange="1"
+                                                ValueChanged="Corner_ValueChanged" AutomationProperties.Name="Corners"/>
+                        </DockPanel>
+                        <DockPanel>
+                            <TextBlock Text="Gap" Width="60" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="GapText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
+                            <local:SmoothSlider x:Name="GapSlider" LargeChange="2" SmallChange="1"
+                                                ValueChanged="Gap_ValueChanged" AutomationProperties.Name="Gap"/>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,14,0,8">
+                            <TextBlock Text="Color" FontSize="15" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="ColorHint" Foreground="{StaticResource TextSoft}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                            <Border Height="1" Background="{StaticResource Hairline}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <TextBlock Text="Tint" Width="60" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TintText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
+                            <local:SmoothSlider x:Name="TintSlider" Maximum="1" LargeChange=".1" SmallChange=".02"
+                                                ValueChanged="Tint_ValueChanged" AutomationProperties.Name="Tint"/>
+                        </DockPanel>
+                        <local:ColorPicker x:Name="Picker"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- Bottom row. Nothing changes on the real taskbar until you click Apply. -->
+            <Border Grid.Row="2" Background="#26000000" BorderBrush="{StaticResource Hairline}" BorderThickness="0,1,0,0">
+                <DockPanel Margin="28,0">
+                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Margin="0,1,9,0" VerticalAlignment="Center"/>
+                    <Button x:Name="ApplyButton" DockPanel.Dock="Right" Style="{StaticResource AccentButton}" Content="Apply" Click="Apply_Click"/>
+                    <Button x:Name="UndoButton" DockPanel.Dock="Right" Style="{StaticResource GlassButton}" Height="34" Margin="12,0,10,0"
+                            Content="Undo changes" Click="Undo_Click"/>
+                    <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>
