@@ -5,7 +5,7 @@ use crate::{
     app::{NEWS, Shared, USE_NORMAL, Wish},
     settings::Settings,
     taskbar::{
-        look::{CORNER, ClockStyle, Corner, GAP, Look, Popups, READY, Shape, Style},
+        look::{CORNER, ClockStyle, Corner, GAP, Look, POPUP_CORNER, PopupEdge, Popups, READY, Shape, Style},
         place::{Edge, Place},
         styler::{State, Styler, is_supported},
     },
@@ -42,6 +42,7 @@ pub struct MainView {
     wallpaper: Wallpaper,
     picture: BarPicture,
     picker: ColorPicker,
+    popup_picker: ColorPicker,
     /// How far the right side is scrolled down
     scroll: f32,
 }
@@ -73,6 +74,7 @@ impl MainView {
             wallpaper: Wallpaper::default(),
             picture: BarPicture::default(),
             picker: ColorPicker::new(applied.look.color),
+            popup_picker: ColorPicker::new(applied.corner.popups.color),
             scroll: 0.0,
         }
     }
@@ -231,7 +233,8 @@ impl MainView {
         let height = match self.tab {
             Tab::Glass => 326.0 + ColorPicker::HEIGHT,
             Tab::Corner => 304.0,
-            Tab::Popups => 262.0,
+            Tab::Popups if self.draft.corner.popups.has_own_color => 466.0 + ColorPicker::HEIGHT,
+            Tab::Popups => 452.0,
         };
         let most = (height + 6.0 - (view.h - 12.0)).max(0.0);
         if let Some(crate::ui::Event::Wheel(turns)) = ui.event()
@@ -256,7 +259,7 @@ impl MainView {
 
     /// A name, a slider, and the value after it. The value is only shown if you can change it.
     fn slider(ui: &mut Ui, name: &str, area: Rect, value: &mut f64, range: (f64, f64), step: f64, write: impl Fn(f64) -> String) {
-        let words = if matches!(name, "Strength" | "See-through") { 82.0 } else { 60.0 };
+        let words = if matches!(name, "Strength" | "See-through" | "Glow" | "Roundness") { 82.0 } else { 60.0 };
         ui.label(name, rect(area.x, area.y, words, area.h), TEXT);
         ui.slider(name, rect(area.x + words, area.y, area.w - words - 44.0, area.h), value, range, step);
         if ui.is_enabled() {
@@ -341,31 +344,72 @@ impl MainView {
 
     fn draw_popups(&mut self, ui: &mut Ui, area: Rect) {
         let (x, w, mut y) = (area.x, area.w, area.y);
+        let look = self.draft.look;
         let popups = &mut self.draft.corner.popups;
-        ui.heading("Glass", "", x, y, w);
-        y += 31.0;
-        ui.check("Glass on everything that pops up", x, y, &mut popups.has_glass);
-        y += 24.0;
-        for words in ["Start, quick settings, notifications, the calendar", "and the hidden icons."] {
-            ui.paint.text(words, rect(x, y, w, 18.0), Font::new(12.0), Align::Left, SOFT);
-            y += 16.0;
+        ui.heading("Style", "Start, quick settings and more", x, y, w);
+        y += 29.0;
+        let wide = (w - 30.0) / 4.0;
+        for (i, (style, name)) in Style::ALL.into_iter().enumerate() {
+            let shown = Popups { style, ..*popups };
+            let place = rect(x + i as f32 * (wide + 10.0), y, wide, 64.0);
+            if ui.picture_choice(name, place, style == popups.style, |ui, at| bar_picture::small_popup(ui, &self.wallpaper, at, &shown, &look)) {
+                popups.style = style;
+            }
         }
+        y += 64.0 + 16.0;
 
-        y += 16.0;
-        ui.enabled(popups.has_glass, |ui| {
+        let is_on = popups.style != Style::Normal;
+        let part = |value: f64| format!("{:.0}%", value * 100.0);
+        ui.enabled(is_on, |ui| {
+            ui.heading("Use it on", "", x, y, w);
+            y += 31.0;
+            let second = x + (w - 10.0) / 2.0 + 10.0;
+            ui.check("Start menu", x, y, &mut popups.start);
+            ui.check("Quick settings", second, y, &mut popups.quick_settings);
+            y += 28.0;
+            ui.check("Notifications", x, y, &mut popups.notifications);
+            ui.check("Hidden icons", second, y, &mut popups.hidden_icons);
+            y += 20.0 + 14.0;
+
             ui.heading("Edge", "", x, y, w);
             y += 30.0;
-            if let Some(i) = ui.choices("Edge", rect(x, y, w, 32.0), &["Glowing", "Thin line"], !popups.glows as usize) {
-                popups.glows = i == 0;
+            let chosen = PopupEdge::ALL.iter().position(|(edge, _)| *edge == popups.edge).unwrap_or(0);
+            if let Some(i) = ui.choices("Edge", rect(x, y, w, 32.0), &PopupEdge::ALL.map(|(_, name)| name), chosen) {
+                popups.edge = PopupEdge::ALL[i].0;
             }
-            y += 32.0 + 16.0;
-            ui.heading("Color", "The same one as your taskbar", x, y, w);
-            y += 28.0;
-            let part = |value: f64| format!("{:.0}%", value * 100.0);
-            Self::slider(ui, "Strength", rect(x, y, w, 24.0), &mut popups.tint, (0.0, 1.0), 0.02, part);
+            y += 32.0 + 8.0;
+        });
+        ui.enabled(is_on && popups.edge.glows(), |ui| Self::slider(ui, "Glow", rect(x, y, w, 24.0), &mut popups.glow, (0.0, 1.0), 0.02, part));
+        y += 28.0;
+        ui.enabled(is_on, |ui| {
+            Self::slider(ui, "Roundness", rect(x, y, w, 24.0), &mut popups.corner, POPUP_CORNER, 1.0, |value| format!("{value:.0}"));
+            y += 24.0 + 14.0;
+
+            ui.heading("Color", "", x, y, w);
             y += 30.0;
+            if let Some(i) = ui.choices("Color", rect(x, y, w, 32.0), &["Same as taskbar", "Its own"], popups.has_own_color as usize) {
+                popups.has_own_color = i == 1;
+            }
+            y += 32.0 + 8.0;
+            Self::slider(ui, "Strength", rect(x, y, w, 24.0), &mut popups.tint, (0.0, 1.0), 0.02, part);
+            y += 28.0;
+        });
+        ui.enabled(is_on && popups.style != Style::Solid, |ui| {
             Self::slider(ui, "See-through", rect(x, y, w, 24.0), &mut popups.see_through, (0.0, 1.0), 0.02, part);
         });
+        y += 24.0 + 14.0;
+        if popups.has_own_color {
+            self.popup_picker.set(popups.color);
+            ui.enabled(is_on, |ui| {
+                if let Some(color) = self.popup_picker.draw(ui, x, y, w) {
+                    popups.color = color;
+                    // Picking a color should always do something you can see.
+                    if popups.tint < 0.05 {
+                        popups.tint = 0.3;
+                    }
+                }
+            });
+        }
     }
 
     fn status(&self) -> (&'static str, Color) {
@@ -459,7 +503,7 @@ impl View for MainView {
             (USE_NORMAL, _) => {
                 self.draft = self.applied;
                 self.draft.look.style = Style::Normal;
-                self.draft.corner = Corner { popups: Popups { has_glass: false, ..self.draft.corner.popups }, ..Corner::NORMAL };
+                self.draft.corner = Corner { popups: Popups { style: Style::Normal, ..self.draft.corner.popups }, ..Corner::NORMAL };
                 self.apply();
             }
             _ => {}

@@ -1,6 +1,6 @@
 //! How the taskbar should look.
 
-use super::notes::{self, clock, option};
+use super::notes::{self, clock, edge, option, which};
 use crate::ui::paint::{Color, rgb};
 use serde::{Deserialize, Serialize};
 
@@ -103,22 +103,107 @@ pub struct Corner {
 }
 
 /// Everything that pops up from the taskbar: Start, quick settings, notifications, the calendar and the hidden icons.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
 pub struct Popups {
-    pub has_glass: bool,
-    /// The logo's colors along the edges
-    pub glows: bool,
-    /// How strong the taskbar's color is on them
+    pub style: Style,
+    // Which ones
+    pub start: bool,
+    pub quick_settings: bool,
+    pub notifications: bool,
+    pub hidden_icons: bool,
+
+    pub edge: PopupEdge,
+    /// How strong a glowing edge is, from 0 to 1
+    pub glow: f64,
+    /// How round the corners are
+    pub corner: f64,
+    /// False for the same color as the taskbar
+    pub has_own_color: bool,
+    #[serde(with = "as_hex")]
+    pub color: Color,
+    /// How much of the color to mix in, from 0 to 1
     pub tint: f64,
     pub see_through: f64,
 }
 
-impl Popups {
-    pub const NORMAL: Popups = Popups { has_glass: false, glows: true, tint: 0.2, see_through: 0.6 };
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PopupEdge {
+    None,
+    Line,
+    /// Glows in the logo's colors
+    Glowbar,
+    /// Glows in the color of the pop-ups
+    Color,
+    Rainbow,
+}
 
-    /// How much they hide what's behind them. Never nothing, or you couldn't read what's on them.
-    pub fn cover(&self) -> f64 {
-        1.0 - self.see_through * 0.85
+impl PopupEdge {
+    pub const ALL: [(PopupEdge, &str); 5] = [
+        (PopupEdge::None, "None"),
+        (PopupEdge::Line, "Line"),
+        (PopupEdge::Glowbar, "Glowbar"),
+        (PopupEdge::Color, "Color"),
+        (PopupEdge::Rainbow, "Rainbow"),
+    ];
+
+    pub fn glows(self) -> bool {
+        !matches!(self, PopupEdge::None | PopupEdge::Line)
+    }
+}
+
+pub const POPUP_CORNER: (f64, f64) = (0.0, 24.0);
+
+impl Popups {
+    pub const NORMAL: Popups = Popups {
+        style: Style::Normal,
+        start: true,
+        quick_settings: true,
+        notifications: true,
+        hidden_icons: true,
+        edge: PopupEdge::Glowbar,
+        glow: 0.5,
+        corner: 8.0, // like Windows
+        has_own_color: false,
+        color: rgb(0x1FD49A),
+        tint: 0.2,
+        see_through: 0.6,
+    };
+
+    pub fn is_on(&self) -> bool {
+        self.style != Style::Normal && (self.start || self.quick_settings || self.notifications || self.hidden_icons)
+    }
+
+    /// The file with your settings can have anything in it.
+    pub fn within_limits(self) -> Self {
+        let part = |value: f64| value.clamp(0.0, 1.0);
+        Self {
+            glow: part(self.glow),
+            corner: self.corner.clamp(POPUP_CORNER.0, POPUP_CORNER.1),
+            tint: part(self.tint),
+            see_through: part(self.see_through),
+            ..self
+        }
+    }
+}
+
+impl Default for Popups {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+/// Saves a color as #RRGGBB.
+mod as_hex {
+    use super::{Color, Popups, read_hex, to_hex};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(color: &Color, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&to_hex(*color))
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Color, D::Error> {
+        Ok(read_hex(&String::deserialize(from)?).unwrap_or(Popups::NORMAL.color))
     }
 }
 
@@ -148,7 +233,7 @@ const fn ready(style: Style, color: u32, tint: f64, shape: Shape, gap: f64, corn
     Look { style, color: rgb(color), tint, shape, gap, corner }
 }
 
-/// Everything the helper needs to know, in the way it wants to hear it.
+/// Everything the helper in Explorer needs to know, in the way it wants to hear it.
 pub fn for_helper(look: &Look, corner: &Corner, side: i32) -> notes::Look {
     let floats = look.floats();
     let mut options = 0;
@@ -158,19 +243,12 @@ pub fn for_helper(look: &Look, corner: &Corner, side: i32) -> notes::Look {
         (corner.glows, option::GLOW),
         (corner.hides_arrow, option::HIDE_ARROW),
         (corner.hides_language, option::HIDE_LANGUAGE),
-        (corner.popups.has_glass, option::GLASS_POPUPS),
-        (corner.popups.has_glass && corner.popups.glows, option::GLOWING_EDGE),
     ] {
         options |= if is_on { bit } else { 0 };
     }
     notes::Look {
-        style: match look.style {
-            Style::Normal => notes::style::NORMAL,
-            Style::Clear => notes::style::CLEAR,
-            Style::Blur => notes::style::BLUR,
-            Style::Solid => notes::style::SOLID,
-        },
-        color: (to_byte(look.strength()) as u32) << 24 | (look.color.r as u32) << 16 | (look.color.g as u32) << 8 | look.color.b as u32,
+        style: note_style(look.style),
+        color: note_color(look.color, look.strength()),
         gap: if floats { look.gap.round() as i32 } else { 0 },
         corner: if floats { look.corner.round() as i32 } else { 0 },
         light: floats,
@@ -183,9 +261,50 @@ pub fn for_helper(look: &Look, corner: &Corner, side: i32) -> notes::Look {
             ClockStyle::Big => clock::BIG,
         },
         options,
-        popup_tint: (corner.popups.tint * 100.0).round() as i32,
-        popup_cover: (corner.popups.cover() * 100.0).round() as i32,
+        popup: if corner.popups.hidden_icons { for_popups(&corner.popups, look) } else { Default::default() },
     }
+}
+
+/// The same for the helpers in the programs behind the pop-ups.
+pub fn for_popups(popups: &Popups, look: &Look) -> notes::Popup {
+    if !popups.is_on() {
+        return Default::default();
+    }
+    let which = [
+        (popups.start, which::START),
+        (popups.quick_settings, which::QUICK_SETTINGS),
+        (popups.notifications, which::NOTIFICATIONS),
+        (popups.hidden_icons, which::HIDDEN_ICONS),
+    ];
+    notes::Popup {
+        style: note_style(popups.style),
+        which: which.into_iter().filter(|(is_on, _)| *is_on).map(|(_, bit)| bit).sum(),
+        color: note_color(if popups.has_own_color { popups.color } else { look.color }, popups.tint),
+        // Never nothing, or you couldn't read what's on them.
+        cover: ((1.0 - popups.see_through * 0.85) * 100.0).round() as i32,
+        corner: popups.corner.round() as i32,
+        edge: match popups.edge {
+            PopupEdge::None => edge::NONE,
+            PopupEdge::Line => edge::LINE,
+            PopupEdge::Glowbar => edge::GLOWBAR,
+            PopupEdge::Color => edge::COLOR,
+            PopupEdge::Rainbow => edge::RAINBOW,
+        },
+        glow: (popups.glow * 100.0).round() as i32,
+    }
+}
+
+fn note_style(style: Style) -> i32 {
+    match style {
+        Style::Normal => notes::style::NORMAL,
+        Style::Clear => notes::style::CLEAR,
+        Style::Blur => notes::style::BLUR,
+        Style::Solid => notes::style::SOLID,
+    }
+}
+
+fn note_color(color: Color, strength: f64) -> u32 {
+    (to_byte(strength) as u32) << 24 | (color.r as u32) << 16 | (color.g as u32) << 8 | color.b as u32
 }
 
 /// Hue is 0 to 360. Strength and brightness are 0 to 1.

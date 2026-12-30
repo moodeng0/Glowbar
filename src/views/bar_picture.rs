@@ -3,8 +3,10 @@
 use super::{BLUE, GREEN, clock_picture::Clock, wallpaper::{Piece, Wallpaper}};
 use crate::{
     taskbar::{
-        look::{Corner, Look, Popups, Shape, Style},
+        look::{Corner, Look, Popups, Shape, Style, for_popups},
+        notes::{self, edge as edges, style, which},
         place::{Edge, Place},
+        shade::{self, Rgb},
     },
     ui::{Ui, id, paint::*},
 };
@@ -230,7 +232,7 @@ impl BarPicture {
             let scale = if is_upright { frame.h / 400.0 } else { frame.w / 740.0 }.clamp(0.75, 1.2);
             draw_bar(&desktop, place.edge, scale, &clock);
             if popup > 0.01 {
-                draw_popup(&desktop, place.edge, scale, &corner.popups, look.color, popup);
+                draw_popups(&desktop, place.edge, scale, &for_popups(&corner.popups, look), popup);
             }
         });
         frame_line(paint, frame, 12.0);
@@ -337,44 +339,93 @@ fn draw_bar(desktop: &Desktop, edge: Edge, scale: f32, clock: &Clock) {
     }
 }
 
-/// Quick settings, a bit smaller than the real one. `shown` goes from 0 to 1 while it opens.
-fn draw_popup(desktop: &Desktop, edge: Edge, scale: f32, popups: &Popups, color: Color, shown: f32) {
-    let (paint, frame) = (desktop.paint, desktop.frame);
-    let (w, h) = (206.0 * scale, 158.0 * scale);
+/// The Start menu and quick settings, a bit smaller than the real ones. `shown` goes from 0 to 1 while they open.
+fn draw_popups(desktop: &Desktop, edge: Edge, scale: f32, look: &notes::Popup, shown: f32) {
+    const START: (f32, f32) = (250.0, 212.0);
+    let frame = desktop.frame;
     let bar = (BAR + desktop.look.gap + 9.0) * scale;
     let (side, slide) = (12.0 * scale, (1.0 - shown) * 16.0 * scale);
-    let area = match edge {
+    // In a low window, there isn't room for the usual size.
+    let room = if edge.is_upright() { frame.h * 0.5 } else { frame.h - bar - side };
+    let quick_scale = scale.min(room / 158.0);
+    let (w, h) = (206.0 * quick_scale, 158.0 * quick_scale);
+    let quick = match edge {
         Edge::Bottom => rect(frame.right() - side - w, frame.bottom() - bar - h + slide, w, h),
         Edge::Top => rect(frame.right() - side - w, frame.y + bar - slide, w, h),
         Edge::Left => rect(frame.x + bar - slide, frame.bottom() - side - h, w, h),
         Edge::Right => rect(frame.right() - bar - w + slide, frame.bottom() - side - h, w, h),
     };
-    let round = 9.0 * scale;
-    paint.shadow(area, round);
-    paint.inside(area, round, shown, || {
-        if let (Some(soft), true) = (&desktop.soft, popups.has_glass) {
-            paint.picture(soft, frame, 1.0);
-        }
-        // About the same as what the helper does
-        let (tint, cover) = (popups.tint as f32, popups.cover() as f32);
-        if popups.has_glass {
-            let see = (1.0 - (0.1 + cover * 0.85)) * (1.0 - (0.1 + cover * 0.4 + tint * 0.4));
-            paint.fill(area, 0.0, rgb(0x0E1016).with(1.0 - see));
-            let strong = 1.0 - (color.r as f32 * 0.21 + color.g as f32 * 0.72 + color.b as f32 * 0.07) / 255.0 * tint * 0.6;
-            let calm = |part: u8| (part as f32 * strong) as u8;
-            paint.fill(area, 0.0, Color { r: calm(color.r), g: calm(color.g), b: calm(color.b), a: tint * 0.62 });
-            paint.fill(area, 0.0, Ink::down(area, &[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))]));
-        } else {
-            paint.fill(area, 0.0, rgb(0x242424));
+
+    // Start gets the room that's left, and is a bit smaller if that isn't enough.
+    let (wide, high) = if edge.is_upright() {
+        (frame.w - bar - side, quick.y - frame.y - 2.0 * side)
+    } else {
+        (quick.x - frame.x - 2.0 * side, frame.h - bar - side)
+    };
+    let start_scale = (wide / START.0).min(high / START.1).min(scale);
+    let (w, h) = (START.0 * start_scale, START.1 * start_scale);
+    let middle = (frame.x + (frame.w - w) / 2.0).min(quick.x - side - w);
+    let along = frame.x + side + (middle - frame.x - side).max(0.0) * desktop.look.center;
+    let start = match edge {
+        Edge::Bottom => rect(along, frame.bottom() - bar - h + slide, w, h),
+        Edge::Top => rect(along, frame.y + bar - slide, w, h),
+        Edge::Left => rect(frame.x + bar - slide, frame.y + side, w, h),
+        Edge::Right => rect(frame.right() - bar - w + slide, frame.y + side, w, h),
+    };
+
+    // The ones you don't use it on look like Windows' own.
+    let look_of = |bit: i32| if look.which & bit != 0 { *look } else { notes::Popup::default() };
+    draw_start(desktop, start, start_scale, &look_of(which::START), shown);
+    draw_quick_settings(desktop, quick, quick_scale, &look_of(which::QUICK_SETTINGS), shown);
+}
+
+fn draw_start(desktop: &Desktop, area: Rect, scale: f32, look: &notes::Popup, shown: f32) {
+    let paint = desktop.paint;
+    let at = |x: f32, y: f32, w: f32, h: f32| rect(area.x + x * scale, area.y + y * scale, w * scale, h * scale);
+    paint.shadow(area, 9.0 * scale);
+    popup_glass(desktop, area, scale, look, shown, || {
+        let words = |words: &str, place: Rect, size: f32, opacity: f32| paint.text(words, place, Font::semibold(size * scale), Align::Left, white(opacity));
+        let line = |x: f32, y: f32, w: f32, opacity: f32| paint.fill(at(x, y, w, 2.5), 1.25 * scale, white(opacity));
+
+        let search = at(12.0, 11.0, 226.0, 19.0);
+        paint.fill(search, 9.5 * scale, black(0.22));
+        paint.outline(search, 9.5 * scale, 1.0, white(0.12));
+        paint.text("\u{E721}", at(18.0, 11.0, 14.0, 19.0), Font::icons(8.5 * scale), Align::Center, white(0.9));
+        words("Search", at(36.0, 11.0, 120.0, 19.0), 8.5, 0.6);
+
+        words("Pinned", at(18.0, 37.0, 120.0, 14.0), 9.0, 1.0);
+        for i in 0..12 {
+            // The second row has the same made-up apps in another order.
+            let app = &APPS[if i < 6 { i } else { (i * 5 + 3) % 6 }];
+            let (x, y) = (19.0 + (i % 6) as f32 * 38.4, 55.0 + (i / 6) as f32 * 33.0);
+            app.draw(paint, at(x, y, 20.0, 20.0), scale * 20.0 / 26.0);
+            line(x + 3.0, y + 23.5, 14.0, 0.45);
         }
 
-        // ---- What's on it ----
+        words("All", at(18.0, 122.0, 120.0, 14.0), 9.0, 1.0);
+        for i in 0..4 {
+            let (x, y) = (18.0 + (i % 2) as f32 * 112.0, 140.0 + (i / 2) as f32 * 20.0);
+            APPS[(i * 5 + 1) % 6].tile(paint, at(x, y, 14.0, 14.0), 4.0 * scale);
+            line(x + 20.0, y + 3.0, [52.0, 38.0, 44.0, 58.0][i], 0.7);
+            line(x + 20.0, y + 8.5, 30.0, 0.35);
+        }
+
+        paint.fill(at(0.0, 186.0, 250.0, 26.0), 0.0, black(0.14));
+        paint.fill(at(18.0, 192.0, 14.0, 14.0), 7.0 * scale, Ink::corner_to_corner(at(18.0, 192.0, 14.0, 14.0), &[(0.0, GREEN), (1.0, BLUE)]));
+        line(38.0, 197.5, 34.0, 0.7);
+        paint.text("\u{E7E8}", at(214.0, 189.0, 20.0, 20.0), Font::icons(10.0 * scale), Align::Center, white(1.0));
+    });
+}
+
+fn draw_quick_settings(desktop: &Desktop, area: Rect, scale: f32, look: &notes::Popup, shown: f32) {
+    let (paint, w) = (desktop.paint, area.w);
+    paint.shadow(area, 9.0 * scale);
+    popup_glass(desktop, area, scale, look, shown, || {
         let (edge, gap) = (13.0 * scale, 8.0 * scale);
         let (wide, high) = ((w - 2.0 * edge - 2.0 * gap) / 3.0, 34.0 * scale);
         for (i, icon) in ["\u{E701}", "\u{E702}", "\u{E709}", "\u{E708}", "\u{E793}", "\u{E7F4}"].into_iter().enumerate() {
             let tile = rect(area.x + edge + (i % 3) as f32 * (wide + gap), area.y + edge + (i / 3) as f32 * (high + gap), wide, high);
-            let is_on = i < 2;
-            if is_on {
+            if i < 2 {
                 paint.fill(tile, 5.0 * scale, Ink::corner_to_corner(tile, &[(0.0, GREEN), (1.0, BLUE)]));
             } else {
                 paint.fill(tile, 5.0 * scale, white(0.1));
@@ -390,15 +441,55 @@ fn draw_popup(desktop: &Desktop, edge: Edge, scale: f32, popups: &Popups, color:
         paint.fill(rect(from, y - 2.0 * scale, at - from, 4.0 * scale), 2.0 * scale, GREEN);
         paint.dot(at, y, 14.0 * scale, white(1.0));
     });
+}
 
-    // ---- The edge ----
-    let glow = |alpha: f32| Ink::corner_to_corner(area, &[(0.0, rgb(0xD4F542).with(alpha)), (0.45, GREEN.with(alpha)), (1.0, BLUE.with(alpha))]);
-    if popups.has_glass && popups.glows {
-        for (width, alpha) in [(2.0, 0.34), (4.0, 0.16), (7.0, 0.09), (11.0, 0.05)] {
-            paint.outline(area, round, width * scale, glow(alpha * shown));
+/// For the style buttons: a tiny pop-up on your wallpaper.
+pub fn small_popup(ui: &Ui, wallpaper: &Wallpaper, frame: Rect, popups: &Popups, look: &Look) {
+    let paint = ui.paint;
+    paint.inside(frame, 7.0, ui.strength(), || {
+        let desktop = Desktop::new(paint, wallpaper.fit(paint, frame), frame, Numbers::of(look, Place { edge: Edge::Bottom, is_centered: true }, &Corner::NORMAL, 0.0));
+        name_shade(paint, frame);
+        let area = rect(frame.x + 9.0, frame.y + 7.0, frame.w - 18.0, 30.0);
+        popup_glass(&desktop, area, 0.5, &for_popups(&Popups { quick_settings: true, ..*popups }, look), 1.0, || {
+            let wide = (area.w - 16.0) / 3.0;
+            for i in 0..3 {
+                let tile = rect(area.x + 5.0 + i as f32 * (wide + 3.0), area.y + 6.0, wide, 8.0);
+                paint.fill(tile, 2.0, if i == 0 { GREEN } else { white(0.3) });
+            }
+            paint.fill(rect(area.x + 5.0, area.y + 20.0, area.w - 10.0, 2.5), 1.25, white(0.4));
+        });
+    });
+    frame_line(paint, frame, 7.0);
+}
+
+/// The glass of a pop-up, with something on it. The colors are the same ones the helper uses.
+fn popup_glass(desktop: &Desktop, area: Rect, scale: f32, look: &notes::Popup, shown: f32, on_it: impl FnOnce()) {
+    let paint = desktop.paint;
+    let is_normal = look.style == style::NORMAL;
+    let ink = |[r, g, b]: Rgb, alpha: f64| Color { r: r as u8, g: g as u8, b: b as u8, a: alpha as f32 };
+    let round = if is_normal { 8.0 } else { look.corner as f32 } * scale;
+    paint.inside(area, round, shown, || {
+        if is_normal {
+            paint.fill(area, 0.0, rgb(0x242424));
+        } else {
+            let shade = shade::shade(look, false);
+            if let (Some(soft), true) = (&desktop.soft, shade.blurs) {
+                paint.picture(soft, desktop.frame, 1.0);
+            }
+            paint.fill(area, 0.0, ink(shade.color, 1.0 - (1.0 - shade.calm) * (1.0 - shade.alpha)));
+            paint.fill(area, 0.0, ink(shade.layer.0, shade.layer.1));
+            if look.style != style::SOLID {
+                paint.fill(area, 0.0, Ink::down(area, &[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))]));
+            }
         }
-        paint.outline(area, round, 1.0, glow(0.95 * shown));
-    } else {
+        on_it();
+    });
+    if let Some(colors) = shade::glow(look) {
+        for (width, alpha) in shade::glow_lines(look) {
+            let stops: Vec<_> = colors.iter().map(|&(at, color)| (at as f32, ink(color, alpha * shown as f64))).collect();
+            paint.outline(area, round, (width as f32 * scale).max(0.8), Ink::corner_to_corner(area, &stops));
+        }
+    } else if is_normal || look.edge != edges::NONE {
         paint.outline(area, round, 1.0, white(0.2 * shown));
     }
 }

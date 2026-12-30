@@ -13,7 +13,7 @@
 **[Download](https://github.com/moodeng0/Glowbar/releases/latest)** |
 [Report a bug](https://github.com/moodeng0/Glowbar/issues/new)
 
-<img src="docs/glowbar.png" alt="The Glowbar window with the Ocean look: the apps and a big clock on separate pieces of blue glass, and quick settings made of glass with a glowing edge">
+<img src="docs/glowbar.png" alt="The Glowbar window with the Ocean look: the apps and a big clock on separate pieces of blue glass, and the Start menu and quick settings made of glass with a glowing edge">
 
 </div>
 
@@ -37,7 +37,8 @@ It's one small file of less than 2 MB. There are no ads, no tracking and nothing
 - **Tint.** Pick a color and choose how much of it you want.
 - **Better clocks.** Bold, one line or big, with or without seconds and the date. The time can glow in Glowbar's colors.
 - **A tidy corner.** Hide the little arrow or the language button.
-- **Glass pop-ups.** Put see-through glass on Start, quick settings, notifications, the calendar and the hidden icons, with a glowing edge if you like.
+- **Glass pop-ups.** Start, quick settings, notifications, the calendar and the hidden icons can be clear, blurred or a solid color too.
+- **Your own pop-ups.** Choose which ones change, their color, how round they are, and an edge that glows in Glowbar's colors, your color or a rainbow.
 - **One-click looks.** Crystal, Frost, Smoke, Ocean, Sunset and Mint.
 - **Easy to undo.** Pick Normal, or just exit, and the usual look comes back.
 - **Stays out of the way.** It can start with Windows and sit in the tray.

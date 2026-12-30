@@ -216,8 +216,9 @@ pub fn grant(wish: Wish) {
 fn watch_for_popups() -> HWINEVENTHOOK {
     unsafe extern "system" fn came_to_front(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
         let Some(app) = current() else { return };
-        if app.settings.borrow().corner().popups.has_glass
-            && let Some(process) = popup_behind(window.0 as isize)
+        let popups = app.settings.borrow().corner().popups;
+        if popups.is_on()
+            && let Some(process) = popup_behind(window.0 as isize, &popups)
         {
             app.styler.popup_opened(process);
         }

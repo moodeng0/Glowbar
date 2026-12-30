@@ -56,7 +56,7 @@ fn is_wanted(element: &VisualElement) -> bool {
     if *IS_EXPLORER {
         *kind == "Taskbar.TaskbarFrame" || *name == popup::BOX || cfg!(feature = "dev") && *name == "GlowbarTest"
     } else {
-        popup::PANELS.iter().any(|panel| *name == *panel) || cfg!(feature = "dev") && *name == popup::BOX
+        popup::PANELS.iter().any(|(panel, _)| *name == *panel) || cfg!(feature = "dev") && *name == popup::BOX
     }
 }
 
@@ -76,7 +76,7 @@ impl IVisualTreeServiceCallback_Impl for Finder_Impl {
                 // A panel that just opened has to look right straight away.
                 let look = *lock(&LOOK);
                 match look {
-                    Some(look) if !*IS_EXPLORER => popup::draw(&found, look),
+                    Some(look) if !*IS_EXPLORER => popup::draw(&found, look.popup),
                     _ => Ok(()),
                 }
             });
@@ -140,9 +140,9 @@ pub fn draw(look: Look) -> i32 {
             let handler = DispatchedHandler::new(move || {
                 let element = &element;
                 let drawn = safely("drawing", || match element.0.upgrade() {
-                    Some(element) if is_box => popup::draw(&element, look),
-                    Some(element) if *IS_EXPLORER => bar::draw(&element, look.for_bar()),
-                    Some(element) => popup::draw(&element, look),
+                    Some(element) if is_box => popup::draw(&element, look.popup),
+                    Some(element) if *IS_EXPLORER => bar::draw(&element, Look { popup: Default::default(), ..look }),
+                    Some(element) => popup::draw(&element, look.popup),
                     None => Err(Error::empty()),
                 });
                 let _ = done.send(drawn.is_some());

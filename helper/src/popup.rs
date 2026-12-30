@@ -1,31 +1,45 @@
-//! Gives the Start menu, quick settings, the notification centre, the calendar and the box with hidden icons the same
-//! glass. Most of them run in programs of their own, so each of those has its own helper. All of this runs on the
+//! Gives the Start menu, quick settings, the notification centre, the calendar and the box with hidden icons glass of
+//! their own. Most of them run in programs of their own, so each of those has its own helper. All of this runs on the
 //! pop-up's own thread.
 
-use crate::{glass::{self, color}, log, notes::{Look, option}, safely, windows::*, xaml};
+use crate::{glass, log, notes::{Popup, edge, style, which}, safely, shade::{self, Rgb, Shade}, windows::*, xaml};
 use std::cell::RefCell;
 use windows_collections::IVector;
 use windows_core::*;
 
-/// The panels, by the names Windows gave them. The first is both halves of the Start menu.
-pub const PANELS: [&str; 5] =
-    ["AcrylicBorder", "ControlCenterRegion", "MediaTransportControlsRegion", "NotificationCenterGrid", "CalendarCenterGrid"];
+/// Both halves of the Start menu
+const START: &str = "AcrylicBorder";
 /// The hidden icons. This one is inside Explorer.
 pub const BOX: &str = "OverflowFlyoutBackgroundBorder";
+
+/// The panels in the other programs, by the names Windows gave them.
+pub const PANELS: [(&str, i32); 5] = [
+    (START, which::START),
+    ("ControlCenterRegion", which::QUICK_SETTINGS),
+    ("MediaTransportControlsRegion", which::QUICK_SETTINGS),
+    ("NotificationCenterGrid", which::NOTIFICATIONS),
+    ("CalendarCenterGrid", which::NOTIFICATIONS),
+];
 
 /// A panel with our glass on it.
 struct Glassed {
     panel: Weak<FrameworkElement>,
-    look: Look,
+    look: Popup,
     is_light: bool,
     glass: Brush,
-    /// What Windows had there
-    before: Option<IInspectable>,
-    /// The same for the line around it
-    line_before: Option<IInspectable>,
+    before: Before,
     watching: i64,
     /// How often Windows put its own background back
     argued: u32,
+}
+
+/// What Windows had there.
+struct Before {
+    background: Option<IInspectable>,
+    line: Option<IInspectable>,
+    corner: Option<IInspectable>,
+    /// In Start, the panel is behind the rest. What's in front has to get the same corners, or it sticks out.
+    around: Option<(Weak<FrameworkElement>, Option<IInspectable>)>,
 }
 
 const MOST_ARGUING: u32 = 200;
@@ -40,55 +54,105 @@ fn with<T>(panel: &FrameworkElement, work: impl FnOnce(&mut Glassed) -> T) -> Op
     GLASSED.with_borrow_mut(|all| all.iter_mut().find(|g| g.panel.upgrade().as_ref() == Some(panel)).map(work))
 }
 
-/// The background of a panel, and the line around it. Windows has these separately for every kind of panel.
-fn properties(panel: &FrameworkElement) -> Result<(DependencyProperty, DependencyProperty)> {
-    if panel.cast::<IBorder>().is_ok() {
-        return Ok((Border::BackgroundProperty()?, Border::BorderBrushProperty()?));
-    }
-    Ok((Panel::BackgroundProperty()?, Grid::BorderBrushProperty()?))
+struct Properties {
+    background: DependencyProperty,
+    line: DependencyProperty,
+    corner: DependencyProperty,
 }
 
-pub fn draw(panel: &FrameworkElement, look: Look) -> Result<()> {
+/// Windows has these separately for every kind of panel.
+fn properties(panel: &FrameworkElement) -> Result<Properties> {
+    Ok(if panel.cast::<IBorder>().is_ok() {
+        Properties { background: Border::BackgroundProperty()?, line: Border::BorderBrushProperty()?, corner: Border::CornerRadiusProperty()? }
+    } else {
+        Properties { background: Panel::BackgroundProperty()?, line: Grid::BorderBrushProperty()?, corner: Grid::CornerRadiusProperty()? }
+    })
+}
+
+fn is_wanted(panel: &FrameworkElement, look: &Popup) -> bool {
+    let name = xaml::name(panel);
+    let bit = PANELS.iter().find(|(panel, _)| *panel == name).map_or(which::HIDDEN_ICONS, |(_, bit)| *bit);
+    look.style != style::NORMAL && look.which & bit != 0
+}
+
+pub fn draw(panel: &FrameworkElement, look: Popup) -> Result<()> {
     let object: IDependencyObject = panel.cast()?;
-    let (background, line) = properties(panel)?;
-    if look.options & option::GLASS_POPUPS == 0 {
+    let properties = properties(panel)?;
+    if !is_wanted(panel, &look) {
         let ours = GLASSED.with_borrow_mut(|all| {
             let at = all.iter().position(|g| g.panel.upgrade().as_ref() == Some(panel))?;
             Some(all.swap_remove(at))
         });
-        let Some(ours) = ours else { return Ok(()) };
-        object.cast::<IDependencyObject2>()?.UnregisterPropertyChangedCallback(&background, ours.watching)?;
+        let Some(Glassed { before, watching, .. }) = ours else { return Ok(()) };
+        object.cast::<IDependencyObject2>()?.UnregisterPropertyChangedCallback(&properties.background, watching)?;
         safely("taking the light off", || put_light(panel, None));
-        xaml::set_local(&object, &line, ours.line_before.as_ref())?;
-        return xaml::set_local(&object, &background, ours.before.as_ref());
+        safely("putting the corners back", || {
+            if let Some((around, corner)) = &before.around
+                && let Some(around) = around.upgrade()
+            {
+                xaml::set_local(&around.cast()?, &Grid::CornerRadiusProperty()?, corner.as_ref())?;
+            }
+            xaml::set_local(&object, &properties.corner, before.corner.as_ref())
+        });
+        xaml::set_local(&object, &properties.line, before.line.as_ref())?;
+        return xaml::set_local(&object, &properties.background, before.background.as_ref());
     }
 
     // Windows writes in black when it's set to light.
     let is_light = panel.cast::<IFrameworkElement6>().and_then(|p| p.ActualTheme()).is_ok_and(|theme| theme == ElementTheme::Light);
-    let shown = object.GetValue(&background).ok();
+    let shown = object.GetValue(&properties.background).ok();
     if with(panel, |ours| ours.look == look && ours.is_light == is_light && shown.is_some_and(|shown| is_same(&shown, &ours.glass))) == Some(true) {
         return Ok(()); // it's still there
     }
-    let glass = blur(look, is_light)?;
+    let shade = shade::shade(&look, is_light);
+    let glass = brush(&shade)?;
     if with(panel, |ours| (ours.look, ours.is_light, ours.glass, ours.argued) = (look, is_light, glass.clone(), 0)).is_none() {
-        let before = xaml::local(&object, &background);
-        let line_before = xaml::local(&object, &line);
+        let before = Before {
+            background: xaml::local(&object, &properties.background),
+            line: xaml::local(&object, &properties.line),
+            corner: xaml::local(&object, &properties.corner),
+            around: None,
+        };
         // Windows gives a panel its background while it opens, which can be after we did.
         let on_change = DependencyPropertyChangedCallback::new(|panel, _| {
             safely("keeping the glass", || changed(&panel.ok()?.cast()?));
         });
-        let watching = object.cast::<IDependencyObject2>()?.RegisterPropertyChangedCallback(&background, &on_change)?;
+        let watching = object.cast::<IDependencyObject2>()?.RegisterPropertyChangedCallback(&properties.background, &on_change)?;
         GLASSED.with_borrow_mut(|all| {
             all.retain(|g| g.panel.upgrade().is_some());
-            all.push(Glassed { panel: panel.downgrade()?, look, is_light, glass: glass.clone(), before, line_before, watching, argued: 0 });
+            all.push(Glassed { panel: panel.downgrade()?, look, is_light, glass: glass.clone(), before, watching, argued: 0 });
             Ok::<_, Error>(())
         })?;
     }
-    object.SetValue(&background, &glass)?;
+    object.SetValue(&properties.background, &glass)?;
     // The rest only makes it nicer, so a pop-up that doesn't want it still gets the glass.
-    safely("drawing the line", || object.SetValue(&line, &if glows(look) { glow(0.95)? } else { glass::edge()? }));
-    safely("putting the light on", || put_light(panel, Some(make_light(look, is_light)?)));
+    safely("drawing the line", || {
+        let line = match (look.edge, glow(&look, shade::glow_lines(&look)[0].1)?) {
+            (_, Some(glow)) => glow,
+            (edge::NONE, _) => glass::solid(0)?,
+            _ => glass::edge()?,
+        };
+        object.SetValue(&properties.line, &line)
+    });
+    safely("rounding the corners", || round(panel, look.corner));
+    safely("putting the light on", || put_light(panel, Some(make_light(&look, &shade)?)));
     Ok(())
+}
+
+fn round(panel: &FrameworkElement, corner: i32) -> Result<()> {
+    let corner = corner.clamp(0, 40) as f64;
+    let corner = CornerRadius { top_left: corner, top_right: corner, bottom_right: corner, bottom_left: corner };
+    match panel.cast::<Border>() {
+        Ok(border) => border.SetCornerRadius(corner)?,
+        Err(_) => panel.cast::<IGrid2>()?.SetCornerRadius(corner)?,
+    }
+    if xaml::name(panel) != START {
+        return Ok(());
+    }
+    let around: Grid = VisualTreeHelper::GetParent(&panel.cast::<DependencyObject>()?)?.cast()?;
+    let before = (around.cast::<FrameworkElement>()?.downgrade()?, xaml::local(&around, &Grid::CornerRadiusProperty()?));
+    with(panel, |ours| ours.before.around.get_or_insert(before).0.clone());
+    around.cast::<IGrid2>()?.SetCornerRadius(corner)
 }
 
 fn is_same(one: &impl Interface, other: &impl Interface) -> bool {
@@ -96,14 +160,14 @@ fn is_same(one: &impl Interface, other: &impl Interface) -> bool {
 }
 
 fn changed(panel: &FrameworkElement) -> Result<()> {
-    let (background, _) = properties(panel)?;
+    let background = properties(panel)?.background;
     let now = xaml::local(panel, &background);
     let glass = with(panel, |ours| {
         if now.as_ref().is_some_and(|now| is_same(now, &ours.glass)) || ours.argued >= MOST_ARGUING {
             return None;
         }
         ours.argued += 1;
-        ours.before = now;
+        ours.before.background = now;
         Some(ours.glass.clone())
     });
     let Some(Some(glass)) = glass else { return Ok(()) };
@@ -111,57 +175,30 @@ fn changed(panel: &FrameworkElement) -> Result<()> {
     panel.cast::<IDependencyObject>()?.SetValue(&background, &glass)
 }
 
-fn glows(look: Look) -> bool {
-    look.options & option::GLOWING_EDGE != 0
-}
-
-fn strength(look: Look) -> f64 {
-    look.popup_tint.clamp(0, 100) as f64 / 100.0
-}
-
-/// Your color as red, green and blue. A strong one gets a bit closer to the usual background, so you can still read the
-/// words on it.
-fn tint(look: Look, usual: [f64; 3]) -> [f64; 3] {
-    let yours = [16, 8, 0].map(|shift| ((look.color >> shift) & 255) as f64);
-    let brightness = |[r, g, b]: [f64; 3]| (r * 0.21 + g * 0.72 + b * 0.07) / 255.0;
-    let too_close = (brightness(yours) - brightness(usual)).abs() * strength(look) * 0.6;
-    mix(yours, usual, too_close)
-}
-
-fn mix(one: [f64; 3], other: [f64; 3], amount: f64) -> [f64; 3] {
-    std::array::from_fn(|i| one[i] + (other[i] - one[i]) * amount)
-}
-
-fn pack([r, g, b]: [f64; 3], alpha: f64) -> Color {
+fn pack([r, g, b]: Rgb, alpha: f64) -> Color {
     Color { a: (alpha * 255.0) as u8, r: r as u8, g: g as u8, b: b as u8 }
 }
 
-const DARK: [f64; 3] = [14.0, 16.0, 22.0];
-const LIGHT: [f64; 3] = [243.0, 244.0, 247.0];
-
-fn usual(is_light: bool) -> [f64; 3] {
-    if is_light { LIGHT } else { DARK }
-}
-
-/// Blurs what's behind the pop-up, and makes that darker (or lighter) so the words stay easy to read.
-fn blur(look: Look, is_light: bool) -> Result<Brush> {
-    let (strength, cover) = (strength(look), look.popup_cover.clamp(0, 100) as f64 / 100.0);
-    let color = pack(mix(usual(is_light), tint(look, usual(is_light)), strength * 0.6), 1.0);
+fn brush(shade: &Shade) -> Result<Brush> {
+    if !shade.blurs {
+        return SolidColorBrush::CreateInstanceWithColor(pack(shade.color, shade.alpha))?.cast();
+    }
+    let color = pack(shade.color, 1.0);
     let brush = AcrylicBrush::new()?;
     let settings: IAcrylicBrush = brush.cast()?;
     settings.SetBackgroundSource(AcrylicBackgroundSource::Backdrop)?;
     settings.SetTintColor(color)?;
-    settings.SetTintOpacity(0.1 + cover * 0.4 + strength * 0.4)?;
-    settings.cast::<IAcrylicBrush2>()?.SetTintLuminosityOpacity(Some(0.1 + cover * 0.85))?;
+    settings.SetTintOpacity(shade.alpha)?;
+    settings.cast::<IAcrylicBrush2>()?.SetTintLuminosityOpacity(Some(shade.calm))?;
     // Used when transparency is switched off in Windows
     brush.cast::<IXamlCompositionBrushBase>()?.SetFallbackColor(color)?;
     brush.cast()
 }
 
-/// Glowbar's own colors, from one corner to the other
-fn glow(alpha: f64) -> Result<Brush> {
-    let stop = |rgb: u32| color(0xFF000000 | rgb, alpha);
-    glass::gradient(&[(0.0, stop(0xD4F542)), (0.45, stop(0x1FD49A)), (1.0, stop(0x0B8FEA))], Point { x: 1.0, y: 1.0 })
+fn glow(look: &Popup, alpha: f64) -> Result<Option<Brush>> {
+    let Some(colors) = shade::glow(look) else { return Ok(None) };
+    let stops: Vec<_> = colors.into_iter().map(|(at, color)| (at, pack(color, alpha))).collect();
+    glass::gradient(&stops, Point { x: 1.0, y: 1.0 }).map(Some)
 }
 
 /// Your color, the shine at the top and the glow along the edges, behind everything else on the panel.
@@ -186,7 +223,7 @@ fn put_light(panel: &FrameworkElement, light: Option<UIElement>) -> Result<()> {
     }
 }
 
-fn make_light(look: Look, is_light: bool) -> Result<UIElement> {
+fn make_light(look: &Popup, shade: &Shade) -> Result<UIElement> {
     let all = Grid::new()?;
     let element: FrameworkElement = all.cast()?;
     element.cast::<IFrameworkElement>()?.SetName(NAME)?;
@@ -196,10 +233,12 @@ fn make_light(look: Look, is_light: bool) -> Result<UIElement> {
     Grid::SetColumnSpan(&element, 99)?;
 
     let layers: IVector<UIElement> = all.cast::<IPanel>()?.Children()?.cast()?;
+    // The panel has a line of one pixel, and this is inside it.
+    let round = (look.corner.clamp(0, 40) as f64 - 1.0).max(0.0);
     let add = |fill: Option<Brush>, line: Option<(Brush, f64)>| -> Result<()> {
         let layer = Rectangle::new()?;
-        layer.SetRadiusX(ROUND)?;
-        layer.SetRadiusY(ROUND)?;
+        layer.SetRadiusX(round)?;
+        layer.SetRadiusY(round)?;
         let shape: IShape = layer.cast()?;
         if let Some(fill) = fill {
             shape.SetFill(&fill)?;
@@ -210,20 +249,18 @@ fn make_light(look: Look, is_light: bool) -> Result<UIElement> {
         }
         layers.Append(&layer.cast::<UIElement>()?)
     };
-    if strength(look) > 0.0 {
-        let color = pack(tint(look, usual(is_light)), strength(look) * 0.4);
-        add(Some(SolidColorBrush::CreateInstanceWithColor(color)?.cast()?), None)?;
+    let (color, alpha) = shade.layer;
+    if alpha > 0.0 {
+        add(Some(SolidColorBrush::CreateInstanceWithColor(pack(color, alpha))?.cast()?), None)?;
     }
-    let white = |alpha| color(0xFFFFFFFF, alpha);
-    add(Some(glass::gradient(&[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))], Point { x: 0.25, y: 1.0 })?), None)?;
-    if glows(look) {
-        // A few lines on top of each other fade out towards the middle.
-        for (width, alpha) in [(2.0, 0.34), (4.0, 0.16), (7.0, 0.09), (11.0, 0.05)] {
-            add(None, Some((glow(alpha)?, width)))?;
+    if look.style != style::SOLID {
+        let white = |alpha| glass::color(0xFFFFFFFF, alpha);
+        add(Some(glass::gradient(&[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))], Point { x: 0.25, y: 1.0 })?), None)?;
+    }
+    for (width, alpha) in shade::glow_lines(look).into_iter().skip(1).filter(|(_, alpha)| *alpha > 0.0) {
+        if let Some(glow) = glow(look, alpha)? {
+            add(None, Some((glow, width)))?;
         }
     }
     element.cast()
 }
-
-/// How round Windows' own pop-ups are, inside their line
-const ROUND: f64 = 7.0;

@@ -2,7 +2,7 @@
 
 use crate::{
     system::{self, Folder, Value},
-    taskbar::look::{CORNER, ClockStyle, Corner, GAP, Look, Popups, Shape, Style, read_hex, to_hex},
+    taskbar::look::{CORNER, ClockStyle, Corner, GAP, Look, PopupEdge, Popups, Shape, Style, read_hex, to_hex},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -34,9 +34,16 @@ pub struct Settings {
     clock_glow: bool,
     hide_arrow: bool,
     hide_language: bool,
+    popups: Option<Popups>,
+
+    // The pop-ups in versions 0.2 and 0.3
+    #[serde(skip_serializing)]
     glass_popups: bool,
+    #[serde(skip_serializing)]
     popups_glow: bool,
+    #[serde(skip_serializing)]
     popups_tint: f64,
+    #[serde(skip_serializing)]
     popups_see_through: f64,
 }
 
@@ -62,8 +69,9 @@ impl Default for Settings {
             clock_glow: false,
             hide_arrow: false,
             hide_language: false,
-            glass_popups: Popups::NORMAL.has_glass,
-            popups_glow: Popups::NORMAL.glows,
+            popups: None,
+            glass_popups: false,
+            popups_glow: true,
             popups_tint: Popups::NORMAL.tint,
             popups_see_through: Popups::NORMAL.see_through,
         };
@@ -112,12 +120,17 @@ impl Settings {
             glows: self.clock_glow,
             hides_arrow: self.hide_arrow,
             hides_language: self.hide_language,
-            popups: Popups {
-                has_glass: self.glass_popups,
-                glows: self.popups_glow,
-                tint: self.popups_tint.clamp(0.0, 1.0),
-                see_through: self.popups_see_through.clamp(0.0, 1.0),
-            },
+            popups: self.popups.unwrap_or_else(|| self.old_popups()).within_limits(),
+        }
+    }
+
+    fn old_popups(&self) -> Popups {
+        Popups {
+            style: if self.glass_popups { Style::Blur } else { Style::Normal },
+            edge: if self.popups_glow { PopupEdge::Glowbar } else { PopupEdge::Line },
+            tint: self.popups_tint,
+            see_through: self.popups_see_through,
+            ..Popups::NORMAL
         }
     }
 
@@ -128,10 +141,7 @@ impl Settings {
         self.clock_glow = corner.glows;
         self.hide_arrow = corner.hides_arrow;
         self.hide_language = corner.hides_language;
-        self.glass_popups = corner.popups.has_glass;
-        self.popups_glow = corner.popups.glows;
-        self.popups_tint = corner.popups.tint;
-        self.popups_see_through = corner.popups.see_through;
+        self.popups = Some(corner.popups);
     }
 
     /// Puts the options for the window back to how they came. Your taskbar's look is kept.
@@ -230,11 +240,38 @@ mod tests {
 
     #[test]
     fn keeps_the_clock_and_pop_ups() {
-        let popups = Popups { has_glass: true, glows: false, tint: 0.35, see_through: 0.9 };
+        let popups = Popups {
+            style: Style::Clear,
+            start: false,
+            edge: PopupEdge::Rainbow,
+            corner: 20.0,
+            has_own_color: true,
+            color: crate::ui::paint::rgb(0x9000FF),
+            see_through: 0.9,
+            ..Popups::NORMAL
+        };
         let corner = Corner { clock: ClockStyle::Big, shows_seconds: true, shows_date: false, glows: true, hides_arrow: true, hides_language: true, popups };
         let mut settings = Settings::default();
         settings.set_corner(&corner);
         let again: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(again.corner(), corner);
+    }
+
+    #[test]
+    fn reads_the_pop_ups_from_version_0_3() {
+        let old = r##"{ "Style": "Clear", "Color": "#FF04FFAF", "GlassPopups": true, "PopupsGlow": false, "PopupsTint": 0.0, "PopupsSeeThrough": 1.0 }"##;
+        let mut settings: Settings = serde_json::from_str(old).unwrap();
+        let popups = settings.corner().popups;
+        assert_eq!(popups, Popups { style: Style::Blur, edge: PopupEdge::Line, tint: 0.0, see_through: 1.0, ..Popups::NORMAL });
+        settings.set_corner(&settings.corner());
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(again.corner().popups, popups);
+    }
+
+    #[test]
+    fn keeps_strange_pop_ups_within_limits() {
+        let strange = r##"{ "Popups": { "Style": "Blur", "Corner": 900, "Glow": -3, "Color": "pink" } }"##;
+        let settings: Settings = serde_json::from_str(strange).unwrap();
+        assert_eq!(settings.corner().popups, Popups { style: Style::Blur, corner: 24.0, glow: 0.0, ..Popups::NORMAL });
     }
 }

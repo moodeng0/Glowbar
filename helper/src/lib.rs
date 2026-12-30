@@ -1,7 +1,7 @@
 //! Glowbar's helper. Other programs can't reach the background Windows 11 paints on the taskbar, so this small file
 //! runs inside Windows Explorer. When Glowbar asks, it hides that background and puts glass in its place, and it can
-//! draw the clock its own way. The same file can run in the programs behind quick settings and the notification
-//! centre, to give those the same glass. It does nothing else.
+//! draw the clock its own way. The same file can run in the programs behind the Start menu, quick settings
+//! and the notification centre, to give those glass too. It does nothing else.
 //!
 //! If Glowbar closes for any reason, even a crash, the normal taskbar comes back by itself.
 #![allow(non_snake_case)]
@@ -20,6 +20,7 @@ mod log;
 mod notes;
 mod popup;
 mod search;
+mod shade;
 mod xaml;
 
 /// Runs something of ours without ever letting a problem in it reach Explorer.

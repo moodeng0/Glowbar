@@ -10,14 +10,14 @@ pub const HELPER_ID: u128 = 0x5B0A3D52_6C0B_4B0E_9C57_0F6E2A7D41B8;
 
 /// Explorer keeps an old helper until it restarts, so raise this after any change to the helper.
 /// Each version has its own notes, so an old one just sleeps.
-pub const VERSION: i32 = 8;
+pub const VERSION: i32 = 9;
 
 /// The full name of one of the shared things:
 /// - "Notes": the memory itself
 /// - "Asked" and "Answered": wake the other one up
 /// - "Here": Glowbar holds on to it while it runs. When the helper can take it, Glowbar is gone.
 pub fn name(process: u32, what: &str) -> String {
-    let version = option_env!("GLOWBAR_DEV").unwrap_or("8");
+    let version = option_env!("GLOWBAR_DEV").unwrap_or("9");
     format!("Local\\Glowbar.{version}.{process}.{what}")
 }
 
@@ -60,10 +60,21 @@ notes! {
     clock: AtomicI32,
     /// Glowbar: what the clock shows and what's hidden, added up from the list below
     corner_options: AtomicI32,
-    /// Glowbar: how strong the color is on pop-ups, up to 100
-    popup_tint: AtomicI32,
-    /// Glowbar: how much pop-ups hide what's behind them, up to 100
+
+    /// Glowbar: one of the styles, for the pop-ups
+    popup_style: AtomicI32,
+    /// Glowbar: which pop-ups get it, added up from the list below
+    popup_which: AtomicI32,
+    /// Glowbar: how strong, red, green, blue
+    popup_color: AtomicU32,
+    /// Glowbar: how much they hide what's behind them, up to 100
     popup_cover: AtomicI32,
+    /// Glowbar: how round their corners are
+    popup_corner: AtomicI32,
+    /// Glowbar: one of the edges below
+    popup_edge: AtomicI32,
+    /// Glowbar: how strong a glowing edge is, up to 100
+    popup_glow: AtomicI32,
 }
 
 pub mod style {
@@ -93,10 +104,24 @@ pub mod option {
     pub const GLOW: i32 = 4;
     pub const HIDE_ARROW: i32 = 8;
     pub const HIDE_LANGUAGE: i32 = 16;
-    /// Glass on the Start menu, quick settings and all the others
-    pub const GLASS_POPUPS: i32 = 32;
-    /// Glowbar's colors along the edges of pop-ups
-    pub const GLOWING_EDGE: i32 = 64;
+}
+
+pub mod which {
+    pub const START: i32 = 1;
+    pub const QUICK_SETTINGS: i32 = 2;
+    /// And the calendar
+    pub const NOTIFICATIONS: i32 = 4;
+    pub const HIDDEN_ICONS: i32 = 8;
+}
+
+pub mod edge {
+    pub const NONE: i32 = 0;
+    pub const LINE: i32 = 1;
+    /// A glow in the logo's colors
+    pub const GLOWBAR: i32 = 2;
+    /// A glow in the pop-ups' own color
+    pub const COLOR: i32 = 3;
+    pub const RAINBOW: i32 = 4;
 }
 
 /// One look, read out of the notes in one go.
@@ -111,8 +136,19 @@ pub struct Look {
     pub side: i32,
     pub clock: i32,
     pub options: i32,
-    pub popup_tint: i32,
-    pub popup_cover: i32,
+    pub popup: Popup,
+}
+
+/// How the pop-ups look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Popup {
+    pub style: i32,
+    pub which: i32,
+    pub color: u32,
+    pub cover: i32,
+    pub corner: i32,
+    pub edge: i32,
+    pub glow: i32,
 }
 
 impl Look {
@@ -127,8 +163,15 @@ impl Look {
             side: notes.side.load(SeqCst),
             clock: notes.clock.load(SeqCst),
             options: notes.corner_options.load(SeqCst),
-            popup_tint: notes.popup_tint.load(SeqCst),
-            popup_cover: notes.popup_cover.load(SeqCst),
+            popup: Popup {
+                style: notes.popup_style.load(SeqCst),
+                which: notes.popup_which.load(SeqCst),
+                color: notes.popup_color.load(SeqCst),
+                cover: notes.popup_cover.load(SeqCst),
+                corner: notes.popup_corner.load(SeqCst),
+                edge: notes.popup_edge.load(SeqCst),
+                glow: notes.popup_glow.load(SeqCst),
+            },
         }
     }
 
@@ -142,17 +185,17 @@ impl Look {
         notes.side.store(self.side, SeqCst);
         notes.clock.store(self.clock, SeqCst);
         notes.corner_options.store(self.options, SeqCst);
-        notes.popup_tint.store(self.popup_tint, SeqCst);
-        notes.popup_cover.store(self.popup_cover, SeqCst);
-    }
-
-    /// The same without anything about pop-ups
-    pub fn for_bar(self) -> Self {
-        Self { options: self.options & !(option::GLASS_POPUPS | option::GLOWING_EDGE), popup_tint: 0, popup_cover: 0, ..self }
+        notes.popup_style.store(self.popup.style, SeqCst);
+        notes.popup_which.store(self.popup.which, SeqCst);
+        notes.popup_color.store(self.popup.color, SeqCst);
+        notes.popup_cover.store(self.popup.cover, SeqCst);
+        notes.popup_corner.store(self.popup.corner, SeqCst);
+        notes.popup_edge.store(self.popup.edge, SeqCst);
+        notes.popup_glow.store(self.popup.glow, SeqCst);
     }
 
     /// True if there's nothing to draw at all.
     pub fn is_normal(&self) -> bool {
-        self.style == style::NORMAL && self.clock == clock::WINDOWS && self.options == 0
+        self.style == style::NORMAL && self.clock == clock::WINDOWS && self.options == 0 && self.popup.style == style::NORMAL
     }
 }
