@@ -8,7 +8,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Assets\logo.ico</ApplicationIcon>
-    <Version>0.2.0</Version>
+    <Version>0.1.0</Version>
   </PropertyGroup>
 
   <!-- "dotnet publish src -c Release" packs everything, including .NET, into one file: Release\GlowbarSetup.exe -->
