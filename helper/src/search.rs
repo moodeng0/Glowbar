@@ -14,6 +14,8 @@ pub static IS_EXPLORER: LazyLock<bool> = LazyLock::new(|| {
 /// Something to draw on: a whole taskbar, icons included, or one panel. It may only be touched on its own thread.
 #[derive(Clone)]
 struct Target {
+    /// The box with hidden icons, which is a pop-up inside Explorer
+    is_box: bool,
     element: WeakElement,
     dispatcher: CoreDispatcher,
 }
@@ -52,9 +54,9 @@ const ADDED: VisualMutationType = 0;
 fn is_wanted(element: &VisualElement) -> bool {
     let (kind, name) = (&*element.Type, &*element.Name);
     if *IS_EXPLORER {
-        *kind == "Taskbar.TaskbarFrame" || cfg!(feature = "dev") && *name == "GlowbarTest"
+        *kind == "Taskbar.TaskbarFrame" || *name == popup::BOX || cfg!(feature = "dev") && *name == "GlowbarTest"
     } else {
-        popup::PANELS.iter().any(|panel| *name == *panel)
+        popup::PANELS.iter().any(|panel| *name == *panel) || cfg!(feature = "dev") && *name == popup::BOX
     }
 }
 
@@ -69,7 +71,7 @@ impl IVisualTreeServiceCallback_Impl for Finder_Impl {
                 {
                     let mut all = lock(&FOUND);
                     all.retain(|t| t.element.0.upgrade().is_some_and(|e| e != found));
-                    all.push(Target { element: WeakElement(found.downgrade()?), dispatcher });
+                    all.push(Target { is_box: xaml::name(&found) == popup::BOX, element: WeakElement(found.downgrade()?), dispatcher });
                 }
                 // A panel that just opened has to look right straight away.
                 let look = *lock(&LOOK);
@@ -110,7 +112,7 @@ impl Search {
         let mut before = -1;
         while clock.elapsed() < Duration::from_millis(1500) {
             let now = self.seen.seen.load(SeqCst);
-            if now == before && (!found().is_empty() || !*IS_EXPLORER) {
+            if now == before && (found().iter().any(|t| !t.is_box) || !*IS_EXPLORER) {
                 break;
             }
             before = now;
@@ -126,18 +128,20 @@ impl Drop for Search {
     }
 }
 
-/// Draws a look on everything that was found, and returns how many it reached.
+/// Draws a look on everything that was found, and returns how many taskbars or panels it reached.
 pub fn draw(look: Look) -> i32 {
     *lock(&LOOK) = Some(look);
     let targets = found();
     let reached = targets.iter().filter(|target| {
         let (done, wait) = mpsc::channel();
         let element = target.element.clone();
+        let is_box = target.is_box;
         let sent = safely("reaching a taskbar", || {
             let handler = DispatchedHandler::new(move || {
                 let element = &element;
                 let drawn = safely("drawing", || match element.0.upgrade() {
-                    Some(element) if *IS_EXPLORER => bar::draw(&element, look),
+                    Some(element) if is_box => popup::draw(&element, look),
+                    Some(element) if *IS_EXPLORER => bar::draw(&element, look.for_bar()),
                     Some(element) => popup::draw(&element, look),
                     None => Err(Error::empty()),
                 });
@@ -145,7 +149,7 @@ pub fn draw(look: Look) -> i32 {
             });
             target.dispatcher.cast::<ICoreDispatcher>()?.RunAsync(CoreDispatcherPriority::High, &handler)
         });
-        sent.is_some() && wait.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+        sent.is_some() && wait.recv_timeout(Duration::from_secs(2)).unwrap_or(false) && !is_box
     });
     let reached = reached.count() as i32;
     log!("{look:X?} on {reached} of {}", targets.len());

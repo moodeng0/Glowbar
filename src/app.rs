@@ -3,7 +3,7 @@
 use crate::{
     settings::{STARTED_BY_WINDOWS, Settings},
     setup,
-    taskbar::styler::{News, POPUPS, Styler},
+    taskbar::styler::{News, Styler, popup_behind},
     tray::Tray,
     ui::window::{Kind, Window},
     views::{main_view::MainView, options_view::OptionsView, setup_view::SetupView},
@@ -210,17 +210,16 @@ pub fn grant(wish: Wish) {
     }
 }
 
-// ---- Quick settings and the notification center ----
+// ---- Pop-ups ----
 
-/// Tells us when another window comes to the front, because the notification center can only be reached while it's open.
+/// Tells us when another window comes to the front, because some pop-ups can only be reached while they're open.
 fn watch_for_popups() -> HWINEVENTHOOK {
     unsafe extern "system" fn came_to_front(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
         let Some(app) = current() else { return };
-        if app.settings.borrow().corner().glass_popups {
-            let process = crate::taskbar::styler::process_of(window.0 as isize);
-            if crate::system::program_name(process).is_some_and(|name| POPUPS.iter().any(|popup| name.eq_ignore_ascii_case(popup))) {
-                app.styler.popup_opened(process);
-            }
+        if app.settings.borrow().corner().popups.has_glass
+            && let Some(process) = popup_behind(window.0 as isize)
+        {
+            app.styler.popup_opened(process);
         }
     }
     unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came_to_front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) }

@@ -5,7 +5,7 @@ use crate::{
     app::{NEWS, Shared, USE_NORMAL, Wish},
     settings::Settings,
     taskbar::{
-        look::{CORNER, ClockStyle, Corner, GAP, Look, READY, Shape, Style},
+        look::{CORNER, ClockStyle, Corner, GAP, Look, Popups, READY, Shape, Style},
         place::{Edge, Place},
         styler::{State, Styler, is_supported},
     },
@@ -25,6 +25,7 @@ struct Draft {
 enum Tab {
     Glass,
     Corner,
+    Popups,
 }
 
 pub struct MainView {
@@ -186,6 +187,7 @@ impl MainView {
 
         ui.heading("Your taskbar", "Try anything. The real one waits for Apply.", area.x, area.y, area.w);
         ui.paint.shadow(picture, 12.0);
+        self.picture.shows_popup = self.tab == Tab::Popups;
         self.picture.draw(ui, &self.wallpaper, picture, &self.draft.look, self.draft.place, &self.draft.corner);
 
         // Position
@@ -218,9 +220,9 @@ impl MainView {
     }
 
     fn draw_right(&mut self, ui: &mut Ui, area: Rect) {
-        let tab = ui.choices("Part", rect(area.x, area.y, area.w, 34.0), &["Glass", "Clock and corner"], self.tab as usize);
+        let tab = ui.choices("Part", rect(area.x, area.y, area.w, 34.0), &["Glass", "Clock", "Pop-ups"], self.tab as usize);
         if let Some(i) = tab {
-            self.tab = [Tab::Glass, Tab::Corner][i];
+            self.tab = [Tab::Glass, Tab::Corner, Tab::Popups][i];
             self.scroll = 0.0;
         }
 
@@ -228,7 +230,8 @@ impl MainView {
         let view = rect(area.x - 12.0, area.y + 44.0, area.w + 28.0, area.h - 44.0 + 12.0);
         let height = match self.tab {
             Tab::Glass => 326.0 + ColorPicker::HEIGHT,
-            Tab::Corner => 392.0,
+            Tab::Corner => 304.0,
+            Tab::Popups => 262.0,
         };
         let most = (height + 6.0 - (view.h - 12.0)).max(0.0);
         if let Some(crate::ui::Event::Wheel(turns)) = ui.event()
@@ -242,6 +245,7 @@ impl MainView {
         ui.inside(view, |ui| match self.tab {
             Tab::Glass => self.draw_glass(ui, inside),
             Tab::Corner => self.draw_corner(ui, inside),
+            Tab::Popups => self.draw_popups(ui, inside),
         });
         if most > 0.0 {
             let part = view.h / (view.h + most);
@@ -252,8 +256,9 @@ impl MainView {
 
     /// A name, a slider, and the value after it. The value is only shown if you can change it.
     fn slider(ui: &mut Ui, name: &str, area: Rect, value: &mut f64, range: (f64, f64), step: f64, write: impl Fn(f64) -> String) {
-        ui.label(name, rect(area.x, area.y, 60.0, area.h), TEXT);
-        ui.slider(name, rect(area.x + 60.0, area.y, area.w - 104.0, area.h), value, range, step);
+        let words = if matches!(name, "Strength" | "See-through") { 82.0 } else { 60.0 };
+        ui.label(name, rect(area.x, area.y, words, area.h), TEXT);
+        ui.slider(name, rect(area.x + words, area.y, area.w - words - 44.0, area.h), value, range, step);
         if ui.is_enabled() {
             ui.paint.text(&write(*value), rect(area.right() - 44.0, area.y, 44.0, area.h), NORMAL, Align::Right, TEXT);
         }
@@ -332,15 +337,35 @@ impl MainView {
         ui.check("Hide the language", x + wide + 10.0, y, &mut corner.hides_language);
         y += ROW - 4.0;
         ui.paint.text("Without the arrow, open Glowbar from Start.", rect(x, y, w, 18.0), Font::new(12.0), Align::Left, SOFT);
+    }
 
-        y += ROW + 4.0;
-        ui.heading("Pop-ups", "", x, y, w);
+    fn draw_popups(&mut self, ui: &mut Ui, area: Rect) {
+        let (x, w, mut y) = (area.x, area.w, area.y);
+        let popups = &mut self.draft.corner.popups;
+        ui.heading("Glass", "", x, y, w);
         y += 31.0;
-        ui.enabled(self.draft.look.style != Style::Normal, |ui| {
-            ui.check("Same glass on quick settings", x, y, &mut corner.glass_popups);
+        ui.check("Glass on everything that pops up", x, y, &mut popups.has_glass);
+        y += 24.0;
+        for words in ["Start, quick settings, notifications, the calendar", "and the hidden icons."] {
+            ui.paint.text(words, rect(x, y, w, 18.0), Font::new(12.0), Align::Left, SOFT);
+            y += 16.0;
+        }
+
+        y += 16.0;
+        ui.enabled(popups.has_glass, |ui| {
+            ui.heading("Edge", "", x, y, w);
+            y += 30.0;
+            if let Some(i) = ui.choices("Edge", rect(x, y, w, 32.0), &["Glowing", "Thin line"], !popups.glows as usize) {
+                popups.glows = i == 0;
+            }
+            y += 32.0 + 16.0;
+            ui.heading("Color", "The same one as your taskbar", x, y, w);
+            y += 28.0;
+            let part = |value: f64| format!("{:.0}%", value * 100.0);
+            Self::slider(ui, "Strength", rect(x, y, w, 24.0), &mut popups.tint, (0.0, 1.0), 0.02, part);
+            y += 30.0;
+            Self::slider(ui, "See-through", rect(x, y, w, 24.0), &mut popups.see_through, (0.0, 1.0), 0.02, part);
         });
-        y += ROW - 4.0;
-        ui.paint.text("Also on notifications and the calendar.", rect(x, y, w, 18.0), Font::new(12.0), Align::Left, SOFT);
     }
 
     fn status(&self) -> (&'static str, Color) {
@@ -434,7 +459,7 @@ impl View for MainView {
             (USE_NORMAL, _) => {
                 self.draft = self.applied;
                 self.draft.look.style = Style::Normal;
-                self.draft.corner = Corner::NORMAL;
+                self.draft.corner = Corner { popups: Popups { has_glass: false, ..self.draft.corner.popups }, ..Corner::NORMAL };
                 self.apply();
             }
             _ => {}

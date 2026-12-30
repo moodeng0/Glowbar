@@ -90,7 +90,7 @@ impl Look {
 }
 
 /// The clock, and everything around it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Corner {
     pub clock: ClockStyle,
     pub shows_seconds: bool,
@@ -99,8 +99,27 @@ pub struct Corner {
     pub glows: bool,
     pub hides_arrow: bool,
     pub hides_language: bool,
-    /// The same glass on quick settings and the notification center
-    pub glass_popups: bool,
+    pub popups: Popups,
+}
+
+/// Everything that pops up from the taskbar: Start, quick settings, notifications, the calendar and the hidden icons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Popups {
+    pub has_glass: bool,
+    /// The logo's colors along the edges
+    pub glows: bool,
+    /// How strong the taskbar's color is on them
+    pub tint: f64,
+    pub see_through: f64,
+}
+
+impl Popups {
+    pub const NORMAL: Popups = Popups { has_glass: false, glows: true, tint: 0.2, see_through: 0.6 };
+
+    /// How much they hide what's behind them. Never nothing, or you couldn't read what's on them.
+    pub fn cover(&self) -> f64 {
+        1.0 - self.see_through * 0.85
+    }
 }
 
 impl Corner {
@@ -111,7 +130,7 @@ impl Corner {
         glows: false,
         hides_arrow: false,
         hides_language: false,
-        glass_popups: false,
+        popups: Popups::NORMAL,
     };
 }
 
@@ -139,6 +158,8 @@ pub fn for_helper(look: &Look, corner: &Corner, side: i32) -> notes::Look {
         (corner.glows, option::GLOW),
         (corner.hides_arrow, option::HIDE_ARROW),
         (corner.hides_language, option::HIDE_LANGUAGE),
+        (corner.popups.has_glass, option::GLASS_POPUPS),
+        (corner.popups.has_glass && corner.popups.glows, option::GLOWING_EDGE),
     ] {
         options |= if is_on { bit } else { 0 };
     }
@@ -162,6 +183,8 @@ pub fn for_helper(look: &Look, corner: &Corner, side: i32) -> notes::Look {
             ClockStyle::Big => clock::BIG,
         },
         options,
+        popup_tint: (corner.popups.tint * 100.0).round() as i32,
+        popup_cover: (corner.popups.cover() * 100.0).round() as i32,
     }
 }
 

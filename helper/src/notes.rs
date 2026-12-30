@@ -10,14 +10,14 @@ pub const HELPER_ID: u128 = 0x5B0A3D52_6C0B_4B0E_9C57_0F6E2A7D41B8;
 
 /// Explorer keeps an old helper until it restarts, so raise this after any change to the helper.
 /// Each version has its own notes, so an old one just sleeps.
-pub const VERSION: i32 = 7;
+pub const VERSION: i32 = 8;
 
 /// The full name of one of the shared things:
 /// - "Notes": the memory itself
 /// - "Asked" and "Answered": wake the other one up
 /// - "Here": Glowbar holds on to it while it runs. When the helper can take it, Glowbar is gone.
 pub fn name(process: u32, what: &str) -> String {
-    let version = option_env!("GLOWBAR_DEV").unwrap_or("7");
+    let version = option_env!("GLOWBAR_DEV").unwrap_or("8");
     format!("Local\\Glowbar.{version}.{process}.{what}")
 }
 
@@ -60,6 +60,10 @@ notes! {
     clock: AtomicI32,
     /// Glowbar: what the clock shows and what's hidden, added up from the list below
     corner_options: AtomicI32,
+    /// Glowbar: how strong the color is on pop-ups, up to 100
+    popup_tint: AtomicI32,
+    /// Glowbar: how much pop-ups hide what's behind them, up to 100
+    popup_cover: AtomicI32,
 }
 
 pub mod style {
@@ -89,6 +93,10 @@ pub mod option {
     pub const GLOW: i32 = 4;
     pub const HIDE_ARROW: i32 = 8;
     pub const HIDE_LANGUAGE: i32 = 16;
+    /// Glass on the Start menu, quick settings and all the others
+    pub const GLASS_POPUPS: i32 = 32;
+    /// Glowbar's colors along the edges of pop-ups
+    pub const GLOWING_EDGE: i32 = 64;
 }
 
 /// One look, read out of the notes in one go.
@@ -103,6 +111,8 @@ pub struct Look {
     pub side: i32,
     pub clock: i32,
     pub options: i32,
+    pub popup_tint: i32,
+    pub popup_cover: i32,
 }
 
 impl Look {
@@ -117,6 +127,8 @@ impl Look {
             side: notes.side.load(SeqCst),
             clock: notes.clock.load(SeqCst),
             options: notes.corner_options.load(SeqCst),
+            popup_tint: notes.popup_tint.load(SeqCst),
+            popup_cover: notes.popup_cover.load(SeqCst),
         }
     }
 
@@ -130,6 +142,13 @@ impl Look {
         notes.side.store(self.side, SeqCst);
         notes.clock.store(self.clock, SeqCst);
         notes.corner_options.store(self.options, SeqCst);
+        notes.popup_tint.store(self.popup_tint, SeqCst);
+        notes.popup_cover.store(self.popup_cover, SeqCst);
+    }
+
+    /// The same without anything about pop-ups
+    pub fn for_bar(self) -> Self {
+        Self { options: self.options & !(option::GLASS_POPUPS | option::GLOWING_EDGE), popup_tint: 0, popup_cover: 0, ..self }
     }
 
     /// True if there's nothing to draw at all.

@@ -3,7 +3,7 @@
 
 use super::{
     helper::Line,
-    look::{Corner, Look, Style, for_helper},
+    look::{Corner, Look, for_helper},
     place::{Edge, Place},
 };
 use crate::system;
@@ -106,8 +106,23 @@ const MOST_RESTARTS: usize = 3;
 const RESTARTS_WITHIN: Duration = Duration::from_secs(300);
 const CHECK_EVERY: Duration = Duration::from_secs(2);
 
-/// Quick settings, and the notification center with the calendar
-pub const POPUPS: [&str; 2] = ["ShellHost.exe", "ShellExperienceHost.exe"];
+/// Quick settings. This one never sleeps, so it can be ready before you open it.
+const QUICK_SETTINGS: &str = "ShellHost.exe";
+/// The programs that come to the front when you open something, and the program that draws it
+const POPUPS: [(&str, &str); 4] = [
+    (QUICK_SETTINGS, QUICK_SETTINGS),
+    ("ShellExperienceHost.exe", "ShellExperienceHost.exe"), // notifications and the calendar
+    ("StartMenuExperienceHost.exe", "StartMenuExperienceHost.exe"),
+    ("SearchHost.exe", "StartMenuExperienceHost.exe"), // you can type straight away in Start, so search is in front
+];
+
+/// The program that draws the pop-up, if this window is in front because of one.
+pub fn popup_behind(window: isize) -> Option<u32> {
+    let process = process_of(window);
+    let name = system::program_name(process)?;
+    let (front, drawer) = POPUPS.into_iter().find(|(front, _)| name.eq_ignore_ascii_case(front))?;
+    if front == drawer { Some(process) } else { find_program(drawer) }
+}
 
 struct Worker<T: Fn(News)> {
     tell: T,
@@ -261,23 +276,23 @@ impl<T: Fn(News)> Worker<T> {
         self.draw();
     }
 
-    // ---- Quick settings and the notification center ----
+    // ---- Pop-ups ----
 
     fn wants_popups(&self) -> bool {
-        self.is_supported && self.corner.glass_popups && self.look.style != Style::Normal
+        self.is_supported && self.corner.popups.has_glass
     }
 
     fn draw_popups(&mut self) {
         let wants = self.wants_popups();
-        let look = if wants { for_helper(&self.look, &Corner::NORMAL, 0) } else { Default::default() };
+        let look = if wants { for_helper(&self.look, &self.corner, 0) } else { Default::default() };
         for line in &mut self.popups {
-            // The notification center sleeps while it's closed. It hears this when it opens.
+            // Start and the notification center sleep while they're closed. They hear this when they open.
             line.ask(&look, false);
         }
         if !wants {
             self.popups.clear();
-        } else if let Some(process) = find_program(POPUPS[0]) {
-            self.draw_popup(process); // this one never sleeps, so it can be ready before you open it
+        } else if let Some(process) = find_program(QUICK_SETTINGS) {
+            self.draw_popup(process);
         }
     }
 
@@ -285,7 +300,7 @@ impl<T: Fn(News)> Worker<T> {
         if !self.wants_popups() {
             return;
         }
-        let look = for_helper(&self.look, &Corner::NORMAL, 0);
+        let look = for_helper(&self.look, &self.corner, 0);
         if let Some(line) = self.popups.iter_mut().find(|line| line.process == process && line.is_there()) {
             line.ask(&look, false); // it draws again, in case Windows made something new
             return;

@@ -1,12 +1,12 @@
 //! Draws the edge of your desktop with a taskbar on it, in any look. The big one glides from look to look.
 
-use super::{clock_picture::Clock, wallpaper::{Piece, Wallpaper}};
+use super::{BLUE, GREEN, clock_picture::Clock, wallpaper::{Piece, Wallpaper}};
 use crate::{
     taskbar::{
-        look::{Corner, Look, Shape, Style},
+        look::{Corner, Look, Popups, Shape, Style},
         place::{Edge, Place},
     },
-    ui::{Ui, paint::*},
+    ui::{Ui, id, paint::*},
 };
 use windows_numerics::Matrix3x2;
 
@@ -195,6 +195,7 @@ fn scaled(paint: &Painter, x: f32, y: f32, scale: f32, draw: impl FnOnce()) {
 /// The big picture, with apps, the corner and a real clock.
 #[derive(Default)]
 pub struct BarPicture {
+    pub shows_popup: bool,
     shown: Option<(Numbers, Edge, Corner)>,
 }
 
@@ -221,12 +222,16 @@ impl BarPicture {
         }
         self.shown = Some((now, place.edge, *corner));
 
+        let popup = ui.glide(id("the pop-up in the picture"), self.shows_popup as u8 as f32, 14.0);
         let paint = ui.paint;
         paint.inside(frame, 12.0, 1.0, || {
             let desktop = Desktop::new(paint, wallpaper.fit(paint, frame), frame, now);
             // A little smaller than the real one if there isn't much room, so it still looks like a whole taskbar
             let scale = if is_upright { frame.h / 400.0 } else { frame.w / 740.0 }.clamp(0.75, 1.2);
             draw_bar(&desktop, place.edge, scale, &clock);
+            if popup > 0.01 {
+                draw_popup(&desktop, place.edge, scale, &corner.popups, look.color, popup);
+            }
         });
         frame_line(paint, frame, 12.0);
     }
@@ -324,10 +329,77 @@ fn draw_bar(desktop: &Desktop, edge: Edge, scale: f32, clock: &Clock) {
     }
     if is_upright {
         let spot = place(clock_at, 0.0, now.clock_size, BAR);
+        let scale = scale * ((across - 3.0) / clock.width).min(1.0);
         scaled(paint, spot.x + (spot.w - clock.width * scale) / 2.0, spot.middle(), scale, || clock.draw(paint, 0.0, 0.0, now.clock));
     } else {
         let spot = place(end, 0.0, 0.0, BAR);
         scaled(paint, spot.x - clock.width * scale, spot.middle(), scale, || clock.draw(paint, 0.0, 0.0, now.clock));
+    }
+}
+
+/// Quick settings, a bit smaller than the real one. `shown` goes from 0 to 1 while it opens.
+fn draw_popup(desktop: &Desktop, edge: Edge, scale: f32, popups: &Popups, color: Color, shown: f32) {
+    let (paint, frame) = (desktop.paint, desktop.frame);
+    let (w, h) = (206.0 * scale, 158.0 * scale);
+    let bar = (BAR + desktop.look.gap + 9.0) * scale;
+    let (side, slide) = (12.0 * scale, (1.0 - shown) * 16.0 * scale);
+    let area = match edge {
+        Edge::Bottom => rect(frame.right() - side - w, frame.bottom() - bar - h + slide, w, h),
+        Edge::Top => rect(frame.right() - side - w, frame.y + bar - slide, w, h),
+        Edge::Left => rect(frame.x + bar - slide, frame.bottom() - side - h, w, h),
+        Edge::Right => rect(frame.right() - bar - w + slide, frame.bottom() - side - h, w, h),
+    };
+    let round = 9.0 * scale;
+    paint.shadow(area, round);
+    paint.inside(area, round, shown, || {
+        if let (Some(soft), true) = (&desktop.soft, popups.has_glass) {
+            paint.picture(soft, frame, 1.0);
+        }
+        // About the same as what the helper does
+        let (tint, cover) = (popups.tint as f32, popups.cover() as f32);
+        if popups.has_glass {
+            let see = (1.0 - (0.1 + cover * 0.85)) * (1.0 - (0.1 + cover * 0.4 + tint * 0.4));
+            paint.fill(area, 0.0, rgb(0x0E1016).with(1.0 - see));
+            let strong = 1.0 - (color.r as f32 * 0.21 + color.g as f32 * 0.72 + color.b as f32 * 0.07) / 255.0 * tint * 0.6;
+            let calm = |part: u8| (part as f32 * strong) as u8;
+            paint.fill(area, 0.0, Color { r: calm(color.r), g: calm(color.g), b: calm(color.b), a: tint * 0.62 });
+            paint.fill(area, 0.0, Ink::down(area, &[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))]));
+        } else {
+            paint.fill(area, 0.0, rgb(0x242424));
+        }
+
+        // ---- What's on it ----
+        let (edge, gap) = (13.0 * scale, 8.0 * scale);
+        let (wide, high) = ((w - 2.0 * edge - 2.0 * gap) / 3.0, 34.0 * scale);
+        for (i, icon) in ["\u{E701}", "\u{E702}", "\u{E709}", "\u{E708}", "\u{E793}", "\u{E7F4}"].into_iter().enumerate() {
+            let tile = rect(area.x + edge + (i % 3) as f32 * (wide + gap), area.y + edge + (i / 3) as f32 * (high + gap), wide, high);
+            let is_on = i < 2;
+            if is_on {
+                paint.fill(tile, 5.0 * scale, Ink::corner_to_corner(tile, &[(0.0, GREEN), (1.0, BLUE)]));
+            } else {
+                paint.fill(tile, 5.0 * scale, white(0.1));
+                paint.outline(tile, 5.0 * scale, 1.0, white(0.08));
+            }
+            paint.text(icon, tile, Font::icons(14.0 * scale), Align::Center, white(1.0));
+        }
+        let y = area.bottom() - 30.0 * scale;
+        paint.text("\u{E767}", rect(area.x + edge, y - 10.0 * scale, 18.0 * scale, 20.0 * scale), Font::icons(13.0 * scale), Align::Center, white(1.0));
+        let (from, to) = (area.x + edge + 28.0 * scale, area.right() - edge - 4.0 * scale);
+        let at = from + (to - from) * 0.62;
+        paint.fill(rect(from, y - 2.0 * scale, to - from, 4.0 * scale), 2.0 * scale, white(0.25));
+        paint.fill(rect(from, y - 2.0 * scale, at - from, 4.0 * scale), 2.0 * scale, GREEN);
+        paint.dot(at, y, 14.0 * scale, white(1.0));
+    });
+
+    // ---- The edge ----
+    let glow = |alpha: f32| Ink::corner_to_corner(area, &[(0.0, rgb(0xD4F542).with(alpha)), (0.45, GREEN.with(alpha)), (1.0, BLUE.with(alpha))]);
+    if popups.has_glass && popups.glows {
+        for (width, alpha) in [(2.0, 0.34), (4.0, 0.16), (7.0, 0.09), (11.0, 0.05)] {
+            paint.outline(area, round, width * scale, glow(alpha * shown));
+        }
+        paint.outline(area, round, 1.0, glow(0.95 * shown));
+    } else {
+        paint.outline(area, round, 1.0, white(0.2 * shown));
     }
 }
 

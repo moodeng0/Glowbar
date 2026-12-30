@@ -2,7 +2,7 @@
 
 use crate::{
     system::{self, Folder, Value},
-    taskbar::look::{CORNER, ClockStyle, Corner, GAP, Look, Shape, Style, read_hex, to_hex},
+    taskbar::look::{CORNER, ClockStyle, Corner, GAP, Look, Popups, Shape, Style, read_hex, to_hex},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -35,6 +35,9 @@ pub struct Settings {
     hide_arrow: bool,
     hide_language: bool,
     glass_popups: bool,
+    popups_glow: bool,
+    popups_tint: f64,
+    popups_see_through: f64,
 }
 
 impl Default for Settings {
@@ -59,7 +62,10 @@ impl Default for Settings {
             clock_glow: false,
             hide_arrow: false,
             hide_language: false,
-            glass_popups: false,
+            glass_popups: Popups::NORMAL.has_glass,
+            popups_glow: Popups::NORMAL.glows,
+            popups_tint: Popups::NORMAL.tint,
+            popups_see_through: Popups::NORMAL.see_through,
         };
         settings.set_look(&Look::NORMAL);
         settings
@@ -106,7 +112,12 @@ impl Settings {
             glows: self.clock_glow,
             hides_arrow: self.hide_arrow,
             hides_language: self.hide_language,
-            glass_popups: self.glass_popups,
+            popups: Popups {
+                has_glass: self.glass_popups,
+                glows: self.popups_glow,
+                tint: self.popups_tint.clamp(0.0, 1.0),
+                see_through: self.popups_see_through.clamp(0.0, 1.0),
+            },
         }
     }
 
@@ -117,7 +128,10 @@ impl Settings {
         self.clock_glow = corner.glows;
         self.hide_arrow = corner.hides_arrow;
         self.hide_language = corner.hides_language;
-        self.glass_popups = corner.glass_popups;
+        self.glass_popups = corner.popups.has_glass;
+        self.popups_glow = corner.popups.glows;
+        self.popups_tint = corner.popups.tint;
+        self.popups_see_through = corner.popups.see_through;
     }
 
     /// Puts the options for the window back to how they came. Your taskbar's look is kept.
@@ -212,5 +226,15 @@ mod tests {
             let again: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
             assert_eq!(again.look(), look);
         }
+    }
+
+    #[test]
+    fn keeps_the_clock_and_pop_ups() {
+        let popups = Popups { has_glass: true, glows: false, tint: 0.35, see_through: 0.9 };
+        let corner = Corner { clock: ClockStyle::Big, shows_seconds: true, shows_date: false, glows: true, hides_arrow: true, hides_language: true, popups };
+        let mut settings = Settings::default();
+        settings.set_corner(&corner);
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(again.corner(), corner);
     }
 }

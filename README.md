@@ -13,7 +13,7 @@
 **[Download](https://github.com/moodeng0/Glowbar/releases/latest)** |
 [Report a bug](https://github.com/moodeng0/Glowbar/issues/new)
 
-<img src="docs/glowbar.png" alt="The Glowbar window with the Ocean look: the apps and a big clock on separate pieces of blue glass">
+<img src="docs/glowbar.png" alt="The Glowbar window with the Ocean look: the apps and a big clock on separate pieces of blue glass, and quick settings made of glass with a glowing edge">
 
 </div>
 
@@ -37,7 +37,7 @@ It's one small file of less than 2 MB. There are no ads, no tracking and nothing
 - **Tint.** Pick a color and choose how much of it you want.
 - **Better clocks.** Bold, one line or big, with or without seconds and the date. The time can glow in Glowbar's colors.
 - **A tidy corner.** Hide the little arrow or the language button.
-- **Matching pop-ups.** Put the same glass on quick settings, notifications and the calendar.
+- **Glass pop-ups.** Put see-through glass on Start, quick settings, notifications, the calendar and the hidden icons, with a glowing edge if you like.
 - **One-click looks.** Crystal, Frost, Smoke, Ocean, Sunset and Mint.
 - **Easy to undo.** Pick Normal, or just exit, and the usual look comes back.
 - **Stays out of the way.** It can start with Windows and sit in the tray.
@@ -61,7 +61,7 @@ Glowbar is new and has only been tested on one PC so far. If something acts up, 
 
 Windows has no setting for this, so Glowbar loads a small helper into Windows Explorer, the program that draws the taskbar. The helper hides the normal background and draws glass in its place. It does the same with the clock. When Glowbar closes, the helper puts everything back.
 
-If you turn on glass for the pop-ups, the two Windows programs behind those (ShellHost and ShellExperienceHost) get the helper too.
+If you turn on glass for the pop-ups, the Windows programs behind those (StartMenuExperienceHost, ShellHost and ShellExperienceHost) get the helper too. Search keeps its own look.
 
 Moving the taskbar is a feature of Windows itself. Glowbar only switches it, so the taskbar stays where you put it, even without Glowbar.
 
