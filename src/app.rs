@@ -5,6 +5,7 @@ use crate::{
     setup,
     taskbar::styler::{News, Styler, popup_behind},
     tray::Tray,
+    updates::Updater,
     ui::window::{Kind, Window},
     views::{main_view::MainView, options_view::OptionsView, setup_view::SetupView},
 };
@@ -53,6 +54,7 @@ pub struct App {
     main: Rc<Window>,
     options: RefCell<Option<Rc<Window>>>,
     tray: Tray,
+    pub updater: Updater,
     is_quitting: Cell<bool>,
 }
 
@@ -84,6 +86,10 @@ fn run_setup(is_removing: bool) {
 }
 
 fn run_app(words: &[String]) {
+    let has = |word: &str| words.iter().any(|w| w == word);
+    if has(setup::UPDATED) && !setup::take_over() {
+        return; // the old one is still there, and carries on
+    }
     let Some(open) = Signal::listen(setup::OPEN_SIGNAL) else { return };
     let Some(close) = Signal::listen(setup::CLOSE_SIGNAL) else { return };
     let settings = Rc::new(RefCell::new(Settings::load()));
@@ -99,13 +105,16 @@ fn run_app(words: &[String]) {
     let Ok(main) = Window::open(kind, Box::new(view)) else { return complain() };
     styler.apply(settings.borrow().look(), settings.borrow().corner(), None);
 
-    let starts_hidden = words.iter().any(|word| word == STARTED_BY_WINDOWS) && settings.borrow().start_hidden;
-    let app = Rc::new(App { settings, styler, news, main, options: RefCell::new(None), tray, is_quitting: Cell::new(false) });
+    let starts_hidden = has(setup::HIDDEN) || has(STARTED_BY_WINDOWS) && settings.borrow().start_hidden;
+    let app = Rc::new(App { settings, styler, news, main, options: RefCell::new(None), updater: Updater::start(tray.window()), tray, is_quitting: Cell::new(false) });
     APP.with(|current| *current.borrow_mut() = Some(app.clone()));
     let watch = watch_for_popups();
     setup::clear_leftovers();
     if !starts_hidden {
         app.open();
+    }
+    if has(setup::UPDATED) {
+        app.tray.say(concat!("Glowbar is now ", env!("CARGO_PKG_VERSION")), "Your settings are the same as before.");
     }
     wait_for_messages(&[(&close, &|| app.quit()), (&open, &|| app.open())]);
 
@@ -123,6 +132,19 @@ impl App {
         if !self.is_quitting.get() {
             self.main.show();
         }
+    }
+
+    pub fn settings(&self) -> &Shared<Settings> {
+        &self.settings
+    }
+
+    pub fn is_open(&self) -> bool {
+        unsafe { IsWindowVisible(self.main.handle()) }.as_bool()
+    }
+
+    /// An automatic update waits until you're done.
+    pub fn is_in_use(&self) -> bool {
+        self.is_open()
     }
 
     pub fn tray(&self) -> &Tray {

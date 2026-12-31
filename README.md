@@ -69,7 +69,9 @@ Moving the taskbar is a feature of Windows itself. Glowbar only switches it, so 
 
 ## Privacy
 
-Glowbar never goes online. Your settings and your wallpaper stay on your PC.
+Glowbar goes online for one thing: once an hour it asks GitHub if there's a newer version, and it downloads that if you say yes or picked **Automatic**. The question says nothing about you or your PC, but like any website, GitHub can see your IP address. You can switch it off in the settings, under **New versions**.
+
+Your settings and your wallpaper stay on your PC.
 
 ## Build from source
 

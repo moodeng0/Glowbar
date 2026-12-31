@@ -1,7 +1,10 @@
 //! The small icon near the clock, with its right-click menu.
 //! Its window is never shown, but Windows sends it all the news that isn't for one window.
 
-use crate::app::{self, NEWS};
+use crate::{
+    app::{self, NEWS},
+    updates,
+};
 use std::cell::Cell;
 use windows::{
     Win32::{
@@ -16,6 +19,7 @@ const CLICKED: u32 = WM_APP + 9;
 const OPEN: usize = 1;
 const NORMAL: usize = 2;
 const EXIT: usize = 3;
+const UPDATE: usize = 4;
 /// Our timer
 const TRY_AGAIN: usize = 1;
 
@@ -27,6 +31,8 @@ thread_local! {
 pub struct Tray {
     window: HWND,
     icon: HICON,
+    /// The message that's shown now asks if you want an update.
+    is_asking: Cell<bool>,
 }
 
 impl Tray {
@@ -46,7 +52,7 @@ impl Tray {
             let size = GetSystemMetrics(SM_CXSMICON);
             let icon = LoadImageW(Some(module), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).map(|i| HICON(i.0)).unwrap_or_default();
             use_dark_menus();
-            let tray = Self { window, icon };
+            let tray = Self { window, icon, is_asking: Cell::new(false) };
             tray.add();
             Ok(tray)
         }
@@ -80,7 +86,19 @@ impl Tray {
         unsafe { _ = Shell_NotifyIconW(NIM_DELETE, &self.about()) };
     }
 
+    pub fn say(&self, title: &str, words: &str) {
+        let (title, words) = (HSTRING::from(title), HSTRING::from(words));
+        self.tip(PCWSTR(title.as_ptr()), PCWSTR(words.as_ptr()));
+    }
+
+    /// The same, but clicking it starts the update.
+    pub fn ask(&self, title: &str, words: &str) {
+        self.say(title, words);
+        self.is_asking.set(true);
+    }
+
     pub fn tip(&self, title: PCWSTR, words: PCWSTR) {
+        self.is_asking.set(false);
         let mut icon = self.about();
         icon.uFlags = NIF_INFO;
         fill(&mut icon.szInfoTitle, title);
@@ -91,6 +109,10 @@ impl Tray {
     fn show_menu(&self) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
+            let app = app::current();
+            if let Some(version) = app.as_ref().and_then(|app| app.updater.offer()) {
+                let _ = AppendMenuW(menu, MF_STRING, UPDATE, &HSTRING::from(format!("Update to {version}")));
+            }
             let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open Glowbar"));
             let _ = AppendMenuW(menu, MF_STRING, NORMAL, w!("Use the normal taskbar"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -101,9 +123,10 @@ impl Tray {
             let _ = SetForegroundWindow(self.window); // or the menu stays open when you click somewhere else
             let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, at.x, at.y, None, self.window, None);
             let _ = DestroyMenu(menu);
-            let Some(app) = app::current() else { return };
+            let Some(app) = app else { return };
             match picked.0 as usize {
                 OPEN => app.open(),
+                UPDATE => app.updater.get(true),
                 NORMAL => app.use_normal_taskbar(),
                 EXIT => app.quit(),
                 _ => {}
@@ -142,10 +165,17 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
     if let Some(app) = app::current() {
         match message {
             CLICKED if l.0 as u32 == WM_LBUTTONUP => app.open(),
+            CLICKED if l.0 as u32 == NIN_BALLOONUSERCLICK => {
+                if app.tray().is_asking.take() {
+                    app.updater.get(true);
+                }
+            }
             CLICKED if l.0 as u32 == WM_RBUTTONUP => app.tray().show_menu(),
             NEWS => app.hear_news(),
             WM_TIMER if w.0 == TRY_AGAIN => app.tray().add(),
             WM_DISPLAYCHANGE => app.check(false),
+            WM_TIMER if w.0 == updates::TIMER => app.updater.look(&app),
+            updates::NEWS => app.updater.hear(&app),
             WM_ENDSESSION if w.0 != 0 => std::process::exit(0), // Windows is shutting down, and the helper cleans up by itself
             _ if message == NEW_TASKBAR.get() => {
                 app.tray().add();
