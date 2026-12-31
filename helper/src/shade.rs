@@ -1,4 +1,4 @@
-//! The colors of the pop-ups. Glowbar's picture and the helper both use these, so what you see is what you get.
+//! The colors and light on the glass. Glowbar's picture and the helper both use these, so what you see is what you get.
 
 #![allow(dead_code)] // each of the two uses its own part
 
@@ -37,7 +37,7 @@ fn strength(look: &Popup) -> f64 {
 /// `is_light` is true if Windows writes in black.
 pub fn shade(look: &Popup, is_light: bool) -> Shade {
     let usual = if is_light { LIGHT } else { DARK };
-    let (strength, cover) = (strength(look), look.cover.clamp(0, 100) as f64 / 100.0);
+    let (strength, cover) = (strength(look), part(look.cover));
     // A strong color gets a bit closer to the usual one, or you couldn't read the words on it.
     let brightness = |[r, g, b]: Rgb| (r * 0.21 + g * 0.72 + b * 0.07) / 255.0;
     let yours = read(look.color);
@@ -59,13 +59,20 @@ pub fn shade(look: &Popup, is_light: bool) -> Shade {
     }
 }
 
-/// The colors of a glowing edge, from the top left corner to the bottom right one. Nothing if it doesn't glow.
-pub fn glow(look: &Popup) -> Option<Vec<(f64, Rgb)>> {
-    let colors: &[u32] = match look.edge {
+/// White that shines on the glass from the top down: where, and how much of it
+pub const SHINE: [(f64, f64); 3] = [(0.0, 0.09), (0.4, 0.02), (1.0, 0.0)];
+/// A thin white line around the glass, brighter at the top, like light on real glass
+pub const LINE: [(f64, f64); 3] = [(0.0, 0.42), (0.5, 0.12), (1.0, 0.20)];
+/// The same for a taskbar as wide as the screen, which only has a line on one side
+pub const LONG_LINE: f64 = 0.2;
+
+/// The colors of a glowing edge, from one end to the other. Nothing if it doesn't glow.
+pub fn glow(edge: i32, color: u32) -> Option<Vec<(f64, Rgb)>> {
+    let colors: &[u32] = match edge {
         edge::GLOWBAR => return Some(vec![(0.0, read(0xD4F542)), (0.45, read(0x1FD49A)), (1.0, read(0x0B8FEA))]),
         edge::RAINBOW => &[0xFF4D6D, 0xFFA23A, 0xF5E142, 0x2FE07A, 0x1FA8FF, 0xA05CFF],
         edge::COLOR => {
-            let yours = read(look.color);
+            let yours = read(color);
             return Some(vec![(0.0, mix(yours, [255.0; 3], 0.45)), (0.5, yours), (1.0, mix(yours, [0.0; 3], 0.2))]);
         }
         _ => return None,
@@ -76,12 +83,25 @@ pub fn glow(look: &Popup) -> Option<Vec<(f64, Rgb)>> {
 const SOFT_LINES: usize = 14;
 
 /// Lines on top of each other that fade out towards the middle: how wide, and how much you see of them. The first one is
-/// the sharp edge.
-pub fn glow_lines(look: &Popup) -> [(f64, f64); 1 + SOFT_LINES] {
-    let glow = look.glow.clamp(0, 100) as f64 / 100.0;
+/// the sharp edge. `reach` is how far the light gets: at least, and how much further when it's strong.
+pub fn glow_lines(glow: i32, reach: (f64, f64)) -> [(f64, f64); 1 + SOFT_LINES] {
+    let glow = part(glow);
     std::array::from_fn(|i| match i {
         0 => (1.0, (0.35 + glow * 1.2).min(1.0) * 0.95),
         // Closer together near the edge, so it's brightest there
-        i => ((6.0 + glow * 12.0) * (i as f64 / SOFT_LINES as f64).powf(1.6), glow * 0.1),
+        i => ((reach.0 + glow * reach.1) * (i as f64 / SOFT_LINES as f64).powf(1.6), glow * 0.1),
     })
+}
+
+pub const ON_POPUPS: (f64, f64) = (6.0, 12.0);
+pub const ON_TASKBAR: (f64, f64) = (4.0, 9.0);
+
+/// Lines around the outside of the glass, for as far as there's room: how far away, and how much you see of them.
+pub fn light_around(glow: i32, room: f64) -> impl Iterator<Item = (f64, f64)> {
+    let strength = 0.12 + part(glow) * 0.5;
+    (1..=room as i32).map(move |out| (out as f64, strength * (1.0 - (out as f64 - 0.4) / (room + 0.6)).powi(2)))
+}
+
+fn part(of_a_hundred: i32) -> f64 {
+    of_a_hundred.clamp(0, 100) as f64 / 100.0
 }

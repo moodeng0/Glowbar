@@ -98,6 +98,9 @@ pub struct State {
     active: Id,
     focus: Id,
     shows_focus: bool,
+    /// The focus just moved, and the control that has it now may be scrolled out of view
+    finds_focus: bool,
+    focus_place: Option<Rect>,
     order: Vec<Id>,
     moving: HashMap<Id, f32>,
     pub is_moving: bool,
@@ -135,7 +138,7 @@ impl State {
     }
 
     pub fn set_focus(&mut self, id: Id) {
-        (self.focus, self.shows_focus) = (id, true);
+        (self.focus, self.shows_focus, self.finds_focus) = (id, true, true);
     }
 }
 
@@ -189,11 +192,12 @@ impl<'a> Ui<'a> {
                     (Some(at), false) => (at + 1) % count,
                     (Some(at), true) => (at + count - 1) % count,
                 };
-                state.focus = state.order[next];
-                state.shows_focus = true;
+                let id = state.order[next];
+                state.set_focus(id);
             }
         }
         state.order.clear();
+        state.focus_place = None;
         Self { paint, state, width, height, seconds, clip: vec![rect(0.0, 0.0, width, height)], enabled: true, tip: None }
     }
 
@@ -202,6 +206,7 @@ impl<'a> Ui<'a> {
         self.draw_tip();
         self.state.asked = 0;
         self.state.asked_value = None;
+        self.state.finds_focus &= self.state.focus_place.is_none();
         if matches!(self.state.event, Some(Event::Release(..))) {
             self.state.active = 0;
         }
@@ -281,12 +286,24 @@ impl<'a> Ui<'a> {
         if is_over {
             self.state.pointer = pointer;
         }
+        self.has_focus_here(id, area);
         Response {
             is_over,
             is_down: self.state.active == id && self.enabled,
             is_clicked,
             has_focus: self.state.focus == id && self.state.shows_focus && self.enabled,
         }
+    }
+
+    fn has_focus_here(&mut self, id: Id, area: Rect) {
+        if self.state.finds_focus && self.state.focus == id && area.h > 0.0 {
+            self.state.focus_place = Some(area);
+        }
+    }
+
+    /// Where the control is that just got the keyboard, only once. For lists that have to scroll to it.
+    pub fn new_focus(&self) -> Option<Rect> {
+        self.state.focus_place
     }
 
     /// Keeps a control off the Tab key's list. Call it right after `touch`.
@@ -311,6 +328,11 @@ impl<'a> Ui<'a> {
             self.state.is_moving = true;
         }
         *value
+    }
+
+    /// Starts gliding again from somewhere else.
+    pub fn glide_from(&mut self, id: Id, from: f32) {
+        self.state.moving.insert(id, from);
     }
 
     pub fn seconds(&self) -> f32 {

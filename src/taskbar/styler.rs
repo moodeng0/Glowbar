@@ -106,6 +106,9 @@ const MOST_TRIES: u32 = 5;
 const MOST_RESTARTS: usize = 3;
 const RESTARTS_WITHIN: Duration = Duration::from_secs(300);
 const CHECK_EVERY: Duration = Duration::from_secs(2);
+/// After you sign in, a slow PC can need minutes before there's a taskbar to change. So try again now and then.
+const TRY_LATER: Duration = Duration::from_secs(30);
+const MOST_LATE_TRIES: u32 = 10;
 
 /// Quick settings. This one never sleeps, so it can be ready before you open it.
 const QUICK_SETTINGS: &str = "ShellHost.exe";
@@ -138,6 +141,7 @@ struct Worker<T: Fn(News)> {
     explorer: Option<Line>,
     popups: Vec<Line>,
     tries: u32,
+    late_tries: u32,
     is_drawn: bool,
     looks_again: bool,
     restarts: Vec<Instant>,
@@ -156,6 +160,7 @@ impl<T: Fn(News)> Worker<T> {
             explorer: None,
             popups: Vec::new(),
             tries: 0,
+            late_tries: 0,
             is_drawn: true,
             looks_again: false,
             restarts: Vec::new(),
@@ -165,10 +170,11 @@ impl<T: Fn(News)> Worker<T> {
     fn run(mut self, inbox: Receiver<Job>) {
         loop {
             // Looks every two seconds whether Windows made a new taskbar, or moved it, without telling us.
-            let job = if self.is_normal() || matches!(self.state, State::Failed | State::StoppedToBeSafe) {
-                inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                inbox.recv_timeout(CHECK_EVERY)
+            let job = match self.state {
+                State::Failed if self.is_supported && self.late_tries < MOST_LATE_TRIES => inbox.recv_timeout(TRY_LATER),
+                State::Failed | State::StoppedToBeSafe => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                _ if self.is_normal() => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                _ => inbox.recv_timeout(CHECK_EVERY),
             };
             match job {
                 Ok(Job::Apply { look, corner, place }) => {
@@ -179,16 +185,25 @@ impl<T: Fn(News)> Worker<T> {
                         self.restarts.clear(); // you asked for it, so try again
                     }
                     (self.look, self.corner) = (look, corner);
-                    (self.tries, self.is_drawn) = (0, false);
+                    (self.tries, self.late_tries, self.is_drawn) = (0, 0, false);
                     self.draw();
                     self.draw_popups();
                 }
                 Ok(Job::Check { is_new }) => {
-                    self.is_drawn &= !is_new;
+                    if is_new {
+                        (self.tries, self.late_tries, self.is_drawn) = (0, 0, false);
+                    }
                     self.check();
                 }
                 Ok(Job::Popup(process)) => self.draw_popup(process),
-                Err(RecvTimeoutError::Timeout) => self.check(),
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.state == State::Failed {
+                        self.late_tries += 1;
+                        // Only one try each time
+                        (self.tries, self.is_drawn, self.looks_again) = (MOST_TRIES - 1, false, true);
+                    }
+                    self.check();
+                }
                 Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -225,7 +240,7 @@ impl<T: Fn(News)> Worker<T> {
         let Some(&main) = self.bars.first() else { return }; // Explorer is restarting. We try again soon.
         let explorer = process_of(main);
         self.edge = Edge::now();
-        if !self.is_drawn && self.state != State::On {
+        if !self.is_drawn && self.state != State::On && self.late_tries == 0 {
             self.report(State::Working);
         }
 
@@ -246,7 +261,7 @@ impl<T: Fn(News)> Worker<T> {
         let reached = reached.unwrap_or(0) as usize;
         let is_last_try = self.tries >= MOST_TRIES;
         if reached >= self.bars.len() || reached > 0 && is_last_try {
-            (self.is_drawn, self.tries) = (true, 0);
+            (self.is_drawn, self.tries, self.late_tries) = (true, 0, 0);
             self.report(State::On);
         } else if is_last_try {
             self.report(State::Failed);

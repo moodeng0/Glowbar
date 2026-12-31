@@ -47,7 +47,9 @@ impl Ui<'_> {
         let me = id(name);
         let touch = self.touch(me, area, Pointer::Arrow);
         self.describe(me, Role::Button, name, area, String::new(), false);
-        self.paint.fill(area, 6.0, if touch.is_over { CONTROL_OVER } else { CONTROL });
+        let over = self.glide(me ^ 2, (touch.is_over && !touch.is_down) as u8 as f32, 22.0);
+        self.paint.fill(area, 6.0, white(CONTROL.a + (CONTROL_OVER.a - CONTROL.a) * over));
+        self.paint.outline(area, 6.0, 1.0, Ink::down(area, &[(0.0, white(0.10 * self.strength())), (1.0, white(0.03))]));
         self.paint.text(name, area, NORMAL, Align::Center, TEXT.with(self.strength()));
         if touch.has_focus {
             self.focus_ring(area, 6.0);
@@ -62,11 +64,16 @@ impl Ui<'_> {
         self.describe(me, Role::Button, name, area, String::new(), false);
         let light = self.glide(me ^ 2, if touch.is_down || !touch.is_over { 0.0 } else { 0.22 }, 22.0);
         if self.is_enabled() {
+            // It lights up as soon as there's something to do.
+            let glow = self.glide(me ^ 4, if touch.is_down { 0.5 } else { 1.0 }, 9.0) * (0.55 + light * 1.6);
+            self.paint.halo(area, 7.0, &ACCENT, glow);
             let faded = if touch.is_down { 0.8 } else { 1.0 };
             self.paint.fill(area, 7.0, Ink::corner_to_corner(area, &ACCENT.map(|(at, c)| (at, c.with(faded)))));
             self.paint.fill(area, 7.0, white(light));
+            self.paint.outline(area, 7.0, 1.0, Ink::down(area, &[(0.0, white(0.45)), (0.6, white(0.0))]));
             self.paint.text(name, area, STRONG, Align::Center, rgb(0x0B1512));
         } else {
+            self.glide_from(me ^ 4, 0.0);
             self.paint.fill(area, 7.0, CONTROL);
             self.paint.text(name, area, STRONG, Align::Center, TEXT.with(0.5));
         }
@@ -111,7 +118,9 @@ impl Ui<'_> {
             _ => picked,
         };
         let slide = self.glide(group ^ 4, chosen as f32, 26.0);
-        self.paint.fill(rect(inner.x + slide * wide, inner.y, wide, inner.h), 5.0, white(0.18 * self.strength()));
+        let pill = rect(inner.x + slide * wide, inner.y, wide, inner.h);
+        self.paint.fill(pill, 5.0, white(0.17 * self.strength()));
+        self.paint.outline(pill, 5.0, 1.0, Ink::down(pill, &[(0.0, white(0.16 * self.strength())), (1.0, white(0.03))]));
         let mut has_focus = false;
         for (i, word) in words.iter().enumerate() {
             let place = rect(inner.x + i as f32 * wide, inner.y, wide, inner.h);
@@ -128,11 +137,16 @@ impl Ui<'_> {
             if let Some(node) = self.state.nodes.last_mut() {
                 node.group = group;
             }
+            let over = self.glide(me ^ 2, (touch.is_over && i != chosen) as u8 as f32, 22.0);
+            if over > 0.0 {
+                self.paint.fill(place, 5.0, white(0.06 * over));
+            }
             let color = if i == chosen || touch.is_over { TEXT } else { SOFT };
             self.paint.text(word, place, if i == chosen { STRONG } else { NORMAL }, Align::Center, color.with(self.strength()));
             has_focus |= i == chosen;
         }
         let touch = self.touch(group, rect(0.0, 0.0, 0.0, 0.0), Pointer::Arrow);
+        self.has_focus_here(group, area);
         if has_focus && touch.has_focus {
             self.focus_ring(area, 7.0);
         }

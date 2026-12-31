@@ -16,6 +16,8 @@ const CLICKED: u32 = WM_APP + 9;
 const OPEN: usize = 1;
 const NORMAL: usize = 2;
 const EXIT: usize = 3;
+/// Our timer
+const TRY_AGAIN: usize = 1;
 
 thread_local! {
     /// Windows sends this when Explorer started again and the tray is empty.
@@ -63,7 +65,15 @@ impl Tray {
         icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         icon.uCallbackMessage = CLICKED;
         fill(&mut icon.szTip, w!("Glowbar"));
-        unsafe { _ = Shell_NotifyIconW(NIM_ADD, &icon) };
+        unsafe {
+            // Changing it only works if it's there already.
+            if Shell_NotifyIconW(NIM_ADD, &icon).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &icon).as_bool() {
+                let _ = KillTimer(Some(self.window), TRY_AGAIN);
+            } else {
+                // Right after you sign in, Windows can be too busy for new icons.
+                SetTimer(Some(self.window), TRY_AGAIN, 3000, None);
+            }
+        }
     }
 
     pub fn remove(&self) {
@@ -134,6 +144,7 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
             CLICKED if l.0 as u32 == WM_LBUTTONUP => app.open(),
             CLICKED if l.0 as u32 == WM_RBUTTONUP => app.tray().show_menu(),
             NEWS => app.hear_news(),
+            WM_TIMER if w.0 == TRY_AGAIN => app.tray().add(),
             WM_DISPLAYCHANGE => app.check(false),
             WM_ENDSESSION if w.0 != 0 => std::process::exit(0), // Windows is shutting down, and the helper cleans up by itself
             _ if message == NEW_TASKBAR.get() => {

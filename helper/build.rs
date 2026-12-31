@@ -32,7 +32,7 @@ fn main() {
             "Windows.UI.Xaml.DependencyProperty::{UnsetValue}",
             "Windows.UI.Xaml.DispatcherTimer::{CreateInstance, Interval, Tick, Start, Stop}",
             "Windows.UI.Xaml.UIElement::{Opacity, OpacityProperty, Visibility, VisibilityProperty, RenderTransform, RenderTransformProperty, IsHitTestVisible, TransformToVisual}",
-            "Windows.UI.Xaml.FrameworkElement::{Name, Margin, ActualWidth, ActualHeight, Width, Height, HorizontalAlignment, VerticalAlignment, LayoutUpdated, ActualTheme}",
+            "Windows.UI.Xaml.FrameworkElement::{Name, Margin, ActualWidth, ActualHeight, Width, Height, HorizontalAlignment, VerticalAlignment, LayoutUpdated, ActualTheme, IsLoaded}",
             "Windows.UI.Xaml.Controls.Grid::{CreateInstance, SetRowSpan, SetColumnSpan, BorderBrushProperty, CornerRadius, CornerRadiusProperty}",
             "Windows.UI.Xaml.Controls.Border::{Child, BackgroundProperty, BorderBrushProperty, CornerRadius, CornerRadiusProperty}",
             "Windows.UI.Xaml.Controls.Panel::{Children, BackgroundProperty, Background}",

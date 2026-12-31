@@ -1,12 +1,16 @@
 //! The glass itself.
 
-use crate::{notes::{Look, side, style}, windows::*};
+use crate::{notes::{Look, edge, side, style}, shade::{self, Rgb}, windows::*};
 use std::time::{Duration, Instant};
 use windows_collections::IVector;
 use windows_core::*;
 
 pub fn color(argb: u32, alpha: f64) -> Color {
     Color { a: ((argb >> 24) as f64 * alpha) as u8, r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8 }
+}
+
+pub fn pack([r, g, b]: Rgb, alpha: f64) -> Color {
+    Color { a: (alpha * 255.0) as u8, r: r as u8, g: g as u8, b: b as u8 }
 }
 
 pub fn solid(argb: u32) -> Result<Brush> {
@@ -41,11 +45,25 @@ pub fn gradient(stops: &[(f64, Color)], end: Point) -> Result<Brush> {
     brush.cast()
 }
 
-/// A thin light edge, brighter at the top, like light on real glass.
-pub fn edge() -> Result<Brush> {
-    let light = |alpha| color(0xFFFFFFFF, alpha);
-    gradient(&[(0.0, light(0.42)), (0.5, light(0.12)), (1.0, light(0.20))], Point { x: 0.0, y: 1.0 })
+/// White light that isn't the same strength everywhere.
+pub fn white(stops: &[(f64, f64)], end: Point) -> Result<Brush> {
+    let stops: Vec<_> = stops.iter().map(|&(at, alpha)| (at, color(0xFFFFFFFF, alpha))).collect();
+    gradient(&stops, end)
 }
+
+/// A thin light edge.
+pub fn edge() -> Result<Brush> {
+    white(&shade::LINE, DOWN)
+}
+
+/// The colors from `shade::glow`.
+pub fn glowing(colors: &[(f64, Rgb)], alpha: f64, end: Point) -> Result<Brush> {
+    let stops: Vec<_> = colors.iter().map(|&(at, color)| (at, pack(color, alpha))).collect();
+    gradient(&stops, end)
+}
+
+const DOWN: Point = Point { x: 0.0, y: 1.0 };
+const ACROSS: Point = Point { x: 1.0, y: 0.0 };
 
 /// From one end of a piece of glass to the other, along the taskbar.
 pub type Span = (f64, f64);
@@ -165,26 +183,79 @@ impl Glass {
     /// The color is a separate layer. The blur's own tint keeps the brightness of what's behind it,
     /// so on a dark desktop you'd hardly see it.
     fn make_piece(&self) -> Result<Grid> {
+        let look = self.look;
         let grid = Grid::new()?;
         let layers: IVector<UIElement> = grid.cast::<IPanel>()?.Children()?.cast()?;
-        let add = |brush: Brush, edge: Option<Brush>| -> Result<()> {
-            let layer = Rectangle::new()?;
-            layer.SetRadiusX(self.look.corner as f64)?;
-            layer.SetRadiusY(self.look.corner as f64)?;
-            let shape: IShape = layer.cast()?;
-            shape.SetFill(&brush)?;
-            if let Some(edge) = edge {
-                shape.SetStroke(&edge)?;
-                shape.SetStrokeThickness(1.0)?;
-            }
-            layers.Append(&layer.cast::<UIElement>()?)
+        let add = |layer: Rectangle| layers.Append(&layer.cast::<UIElement>()?);
+        let fill = |brush: Brush| {
+            let layer = rounded(look.corner as f64)?;
+            layer.cast::<IShape>()?.SetFill(&brush)?;
+            add(layer)
         };
-        if self.look.style == style::BLUR {
-            add(blur()?, None)?;
+        if look.style == style::BLUR {
+            fill(blur()?)?;
         }
-        add(solid(self.look.color)?, if self.look.light { Some(edge()?) } else { None })?;
+        fill(solid(look.color)?)?;
+        if look.edge == edge::NONE {
+            return Ok(grid);
+        }
+        let (along, over) = if self.is_upright() { (DOWN, ACROSS) } else { (ACROSS, DOWN) };
+        if look.style != style::SOLID {
+            fill(white(&shade::SHINE, over)?)?;
+        }
+
+        // A taskbar as wide as the screen only has an edge on the side of the desktop.
+        let is_whole = look.gap == 0;
+        let line = |brush: Brush, width: f64, out: f64| {
+            let layer = if is_whole { self.strip(width)? } else { rounded(look.corner as f64 + out)? };
+            let shape: IShape = layer.cast()?;
+            if is_whole {
+                shape.SetFill(&brush)?;
+            } else {
+                shape.SetStroke(&brush)?;
+                shape.SetStrokeThickness(width)?;
+                layer.cast::<IFrameworkElement>()?.SetMargin(Thickness { left: -out, top: -out, right: -out, bottom: -out })?;
+            }
+            add(layer)
+        };
+        let Some(colors) = shade::glow(look.edge, look.color) else {
+            return line(if is_whole { solid_white(shade::LONG_LINE)? } else { edge()? }, 1.0, 0.0).map(|_| grid);
+        };
+        for (width, alpha) in shade::glow_lines(look.glow, shade::ON_TASKBAR).into_iter().filter(|(_, alpha)| *alpha > 0.0) {
+            line(glowing(&colors, alpha, along)?, width, 0.0)?;
+        }
+        if !is_whole {
+            for (out, alpha) in shade::light_around(look.glow, inside(look)) {
+                line(glowing(&colors, alpha, along)?, 1.0, out)?;
+            }
+        }
         Ok(grid)
     }
+
+    /// Lies along the side of the desktop.
+    fn strip(&self, width: f64) -> Result<Rectangle> {
+        let layer = Rectangle::new()?;
+        let element: IFrameworkElement = layer.cast()?;
+        if self.is_upright() {
+            element.SetWidth(width)?;
+            element.SetHorizontalAlignment(if self.look.side == side::LEFT { HorizontalAlignment::Right } else { HorizontalAlignment::Left })?;
+        } else {
+            element.SetHeight(width)?;
+            element.SetVerticalAlignment(if self.look.side == side::TOP { VerticalAlignment::Bottom } else { VerticalAlignment::Top })?;
+        }
+        Ok(layer)
+    }
+}
+
+fn rounded(corner: f64) -> Result<Rectangle> {
+    let layer = Rectangle::new()?;
+    layer.SetRadiusX(corner)?;
+    layer.SetRadiusY(corner)?;
+    Ok(layer)
+}
+
+fn solid_white(alpha: f64) -> Result<Brush> {
+    SolidColorBrush::CreateInstanceWithColor(color(0xFFFFFFFF, alpha))?.cast()
 }
 
 /// The part of the gap that fits inside the taskbar. The rest moves the whole bar away from the side of the screen.

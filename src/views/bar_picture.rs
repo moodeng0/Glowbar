@@ -3,7 +3,7 @@
 use super::{BLUE, GREEN, clock_picture::Clock, wallpaper::{Piece, Wallpaper}};
 use crate::{
     taskbar::{
-        look::{Corner, Look, Popups, Shape, Style, for_popups},
+        look::{Corner, Look, Popups, Rim, Shape, Style, for_helper, for_popups},
         notes::{self, edge as edges, style, which},
         place::{Edge, Place},
         shade::{self, Rgb},
@@ -15,6 +15,8 @@ use windows_numerics::Matrix3x2;
 /// The real taskbar's sizes
 const BAR: f32 = 48.0;
 const ICONS: f32 = 40.0;
+/// The space above and below the icons
+const ROOM: f32 = (BAR - ICONS) / 2.0;
 
 macro_rules! numbers {
     ($($(#[$about:meta])* $name:ident,)*) => {
@@ -34,6 +36,10 @@ macro_rules! numbers {
 numbers! {
     red, green, blue, strength,
     blur, line, gap, round, split,
+    /// How much you see of the white edge, the glowing edge and the shine
+    rim, lit, shine,
+    /// How strong the glow is
+    glow,
     center,
     /// 1 when the bar is outside the screen
     away,
@@ -56,6 +62,10 @@ impl Numbers {
             strength: if is_normal { 0.88 } else { look.strength() as f32 },
             blur: one(look.style == Style::Blur || is_normal),
             line: one(is_normal),
+            rim: one(!is_normal && look.edge == Rim::Line),
+            lit: one(!is_normal && look.edge.glows()),
+            shine: one(!is_normal && look.edge != Rim::None && look.style != Style::Solid),
+            glow: look.glow as f32,
             gap: if floats { look.gap as f32 } else { 0.0 },
             round: if floats { look.corner as f32 } else { 0.0 },
             split: one(floats && look.shape == Shape::Split),
@@ -79,15 +89,37 @@ struct Desktop<'a> {
     frame: Rect,
     soft: Option<Picture>,
     look: Numbers,
+    side: Edge,
+    /// How much smaller than the real one everything is
+    scale: f32,
+    /// The colors of a glowing edge
+    glow: Colors,
+}
+
+type Colors = Vec<(f64, Rgb)>;
+
+fn colors_of(look: &Look) -> Option<Colors> {
+    let look = for_helper(look, &Corner::NORMAL, 0);
+    shade::glow(look.edge, look.color)
+}
+
+fn ink([r, g, b]: Rgb, alpha: f64) -> Color {
+    Color { r: r as u8, g: g as u8, b: b as u8, a: alpha as f32 }
 }
 
 impl<'a> Desktop<'a> {
-    fn new(paint: &'a Painter, piece: Option<Piece>, frame: Rect, look: Numbers) -> Self {
+    /// For the small pictures
+    fn small(paint: &'a Painter, piece: Option<Piece>, frame: Rect, look: &Look, scale: f32) -> Self {
+        let place = Place { edge: Edge::Bottom, is_centered: true };
+        Self::new(paint, piece, frame, Numbers::of(look, place, &Corner::NORMAL, 0.0), place.edge, scale, colors_of(look).unwrap_or_default())
+    }
+
+    fn new(paint: &'a Painter, piece: Option<Piece>, frame: Rect, look: Numbers, side: Edge, scale: f32, glow: Colors) -> Self {
         match &piece {
             Some(piece) => paint.picture(&piece.sharp, frame, 1.0),
             None => paint.fill(frame, 0.0, rgb(0x1B2A33)),
         }
-        Self { paint, frame, soft: piece.map(|p| p.soft), look }
+        Self { paint, frame, soft: piece.map(|p| p.soft), look, side, scale, glow }
     }
 
     fn glass(&self, area: Rect, round: f32, opacity: f32) {
@@ -100,12 +132,53 @@ impl<'a> Desktop<'a> {
         }
         let color = look.color();
         paint.fill(area, round, color.with(color.a * opacity));
-        // The light edge. The real one in the helper has the same three steps.
-        let edge = (look.gap / 2.0).clamp(0.0, 1.0) * opacity;
-        if edge > 0.0 {
-            paint.outline(area, round, 1.0, Ink::down(area, &[(0.0, white(0.42 * edge)), (0.5, white(0.12 * edge)), (1.0, white(0.2 * edge))]));
+
+        // The light on it. The helper does the same on the real one, with the same numbers.
+        let is_upright = self.side.is_upright();
+        type Fade = fn(Rect, &[(f32, Color)]) -> Ink;
+        let (along, over): (Fade, Fade) = if is_upright { (Ink::down, Ink::across) } else { (Ink::across, Ink::down) };
+        if look.shine > 0.0 {
+            paint.fill(area, round, over(area, &whites(&shade::SHINE, look.shine * opacity)));
+        }
+        // Glass as wide as the screen only has an edge on the side of the desktop.
+        let floats = (look.gap / 2.0).clamp(0.0, 1.0);
+        let strip = |width: f32| match self.side {
+            Edge::Bottom => Rect { h: width, ..area },
+            Edge::Top => rect(area.x, area.bottom() - width, area.w, width),
+            Edge::Left => rect(area.right() - width, area.y, width, area.h),
+            Edge::Right => Rect { w: width, ..area },
+        };
+        let rim = look.rim * opacity;
+        if rim > 0.0 {
+            paint.outline(area, round, 1.0, Ink::down(area, &whites(&shade::LINE, rim * floats)));
+            paint.fill(strip(1.0), 0.0, white(shade::LONG_LINE as f32 * rim * (1.0 - floats)));
+        }
+        let lit = look.lit * opacity;
+        if lit > 0.0 {
+            let glow = (look.glow * 100.0).round() as i32;
+            let colors = |alpha: f64, part: f32| {
+                let stops: Vec<_> = self.glow.iter().map(|&(at, color)| (at as f32, ink(color, alpha * (lit * part) as f64))).collect();
+                along(area, &stops)
+            };
+            for (width, alpha) in shade::glow_lines(glow, shade::ON_TASKBAR) {
+                let width = (width as f32 * self.scale).max(0.8);
+                if floats > 0.0 {
+                    paint.outline(area, round, width, colors(alpha, floats));
+                }
+                if floats < 1.0 {
+                    paint.fill(strip(width), 0.0, colors(alpha, 1.0 - floats));
+                }
+            }
+            for (out, alpha) in shade::light_around(glow, look.gap.min(ROOM) as f64) {
+                let out = out as f32 * self.scale;
+                paint.outline(area.inset(-out), round + out, self.scale, colors(alpha, floats));
+            }
         }
     }
+}
+
+fn whites(stops: &[(f64, f64)], strength: f32) -> Vec<(f32, Color)> {
+    stops.iter().map(|&(at, alpha)| (at as f32, white(alpha as f32 * strength))).collect()
 }
 
 fn frame_line(paint: &Painter, frame: Rect, round: f32) {
@@ -139,30 +212,31 @@ pub fn small_and_kept(ui: &Ui, wallpaper: &Wallpaper, frame: Rect, name: &str, l
 
 fn draw_small(paint: &Painter, piece: Option<Piece>, frame: Rect, look: &Look) {
     const SCALE: f32 = 0.5;
-    const DOT: f32 = 9.0;
-    const STEP: f32 = 15.0;
-    let is_wide = frame.w > 120.0;
-    let count = if is_wide { 4 } else { 3 };
-    let numbers = Numbers::of(look, Place { edge: Edge::Bottom, is_centered: true }, &Corner::NORMAL, 0.0);
-    let desktop = Desktop::new(paint, piece, frame, numbers);
+    let desktop = Desktop::small(paint, piece, frame, look, SCALE);
+    let numbers = desktop.look;
+    let (is_wide, is_split) = (frame.w > 120.0, numbers.split > 0.0);
+    // In a narrow one, two pieces only fit with smaller dots.
+    let (count, dot, step) = if is_wide { (4, 9.0, 15.0) } else if is_split { (3, 7.0, 11.0) } else { (3, 9.0, 15.0) };
     let gap = numbers.gap * SCALE * 1.6;
     let inside = gap.min(2.0);
     let row = rect(frame.x, frame.y + 9.0 - (gap - inside), frame.w, BAR * SCALE);
     let bar = row.inset_by(gap, inside);
     let round = numbers.round * SCALE;
-    let wide = (count - 1) as f32 * STEP + DOT;
-    let dots = rect(row.x + (row.w - wide) / 2.0, row.middle() - DOT / 2.0, wide, DOT);
+    let wide = (count - 1) as f32 * step + dot;
     let clock = rect(bar.right() - 25.0, row.middle() - 4.5, 17.0, 9.0);
-    if numbers.split > 0.0 && is_wide {
+    // The two pieces never touch.
+    let dots_at = (row.x + (row.w - wide) / 2.0).min(if is_split { clock.x - 8.0 - 7.0 - 8.0 - wide } else { f32::MAX });
+    let dots = rect(dots_at, row.middle() - dot / 2.0, wide, dot);
+    if is_split {
         desktop.glass(rect(dots.x - 8.0, bar.y, dots.w + 16.0, bar.h), round, 1.0);
         desktop.glass(rect(clock.x - 8.0, bar.y, clock.w + 16.0, bar.h), round, 1.0);
     } else {
         desktop.glass(bar, round, 1.0);
     }
     for (i, app) in APPS.iter().take(count).enumerate() {
-        app.tile(paint, rect(dots.x + i as f32 * STEP, dots.y, DOT, DOT), 2.8);
+        app.tile(paint, rect(dots.x + i as f32 * step, dots.y, dot, dot), dot * 0.31);
     }
-    if is_wide {
+    if is_wide || is_split {
         paint.fill(rect(clock.x + 4.0, clock.y, clock.w - 4.0, 2.5), 1.25, white(0.9));
         paint.fill(rect(clock.x, clock.y + 6.5, clock.w, 2.5), 1.25, white(0.6));
     }
@@ -172,9 +246,8 @@ fn draw_small(paint: &Painter, piece: Option<Piece>, frame: Rect, look: &Look) {
 /// For the clock buttons: only the corner of the bar, with one of the clocks.
 pub fn small_clock(ui: &Ui, wallpaper: &Wallpaper, frame: Rect, look: &Look, corner: &Corner) {
     let paint = ui.paint;
-    let numbers = Numbers::of(look, Place { edge: Edge::Bottom, is_centered: true }, &Corner::NORMAL, 0.0);
     paint.inside(frame, 7.0, ui.strength(), || {
-        let desktop = Desktop::new(paint, wallpaper.fit(paint, frame), frame, numbers);
+        let desktop = Desktop::small(paint, wallpaper.fit(paint, frame), frame, look, 0.65);
         let clock = Clock::new(paint, corner, false);
         let scale = ((frame.w - 30.0) / clock.width).min(0.9);
         let (wide, middle) = (clock.width * scale, frame.y + 20.5);
@@ -183,7 +256,7 @@ pub fn small_clock(ui: &Ui, wallpaper: &Wallpaper, frame: Rect, look: &Look, cor
         } else {
             rect(frame.x, middle - 16.0, frame.w, 32.0)
         };
-        desktop.glass(bar, numbers.round * 0.7, 1.0);
+        desktop.glass(bar, desktop.look.round * 0.7, 1.0);
         scaled(paint, frame.right() - 17.0 - wide, middle, scale, || clock.draw(paint, 0.0, 0.0, 1.0));
         name_shade(paint, frame);
     });
@@ -199,6 +272,8 @@ fn scaled(paint: &Painter, x: f32, y: f32, scale: f32, draw: impl FnOnce()) {
 pub struct BarPicture {
     pub shows_popup: bool,
     shown: Option<(Numbers, Edge, Corner)>,
+    /// The last colors that glowed, so they can fade out
+    glow: Colors,
 }
 
 impl BarPicture {
@@ -223,13 +298,16 @@ impl BarPicture {
             ui.keep_moving();
         }
         self.shown = Some((now, place.edge, *corner));
+        if let Some(colors) = colors_of(look) {
+            self.glow = colors;
+        }
 
         let popup = ui.glide(id("the pop-up in the picture"), self.shows_popup as u8 as f32, 14.0);
         let paint = ui.paint;
         paint.inside(frame, 12.0, 1.0, || {
-            let desktop = Desktop::new(paint, wallpaper.fit(paint, frame), frame, now);
             // A little smaller than the real one if there isn't much room, so it still looks like a whole taskbar
             let scale = if is_upright { frame.h / 400.0 } else { frame.w / 740.0 }.clamp(0.75, 1.2);
+            let desktop = Desktop::new(paint, wallpaper.fit(paint, frame), frame, now, place.edge, scale, self.glow.clone());
             draw_bar(&desktop, place.edge, scale, &clock);
             if popup > 0.01 {
                 draw_popups(&desktop, place.edge, scale, &for_popups(&corner.popups, look), popup);
@@ -248,7 +326,7 @@ fn draw_bar(desktop: &Desktop, edge: Edge, scale: f32, clock: &Clock) {
     // From here on, everything is in the real taskbar's pixels. "Along" goes with the bar, "across" goes over it.
     let length = if is_upright { frame.h } else { frame.w } / scale;
     // The same steps as in the helper: a big gap moves everything away from the side of the screen.
-    let inside = now.gap.min((BAR - ICONS) / 2.0);
+    let inside = now.gap.min(ROOM);
     let away = now.gap - inside - now.away * (BAR + 8.0);
     let place = |along: f32, across: f32, long: f32, wide: f32| {
         let (along, across, long, wide) = (along * scale, across * scale, long * scale, wide * scale);
@@ -447,7 +525,7 @@ fn draw_quick_settings(desktop: &Desktop, area: Rect, scale: f32, look: &notes::
 pub fn small_popup(ui: &Ui, wallpaper: &Wallpaper, frame: Rect, popups: &Popups, look: &Look) {
     let paint = ui.paint;
     paint.inside(frame, 7.0, ui.strength(), || {
-        let desktop = Desktop::new(paint, wallpaper.fit(paint, frame), frame, Numbers::of(look, Place { edge: Edge::Bottom, is_centered: true }, &Corner::NORMAL, 0.0));
+        let desktop = Desktop::small(paint, wallpaper.fit(paint, frame), frame, look, 0.5);
         name_shade(paint, frame);
         let area = rect(frame.x + 9.0, frame.y + 7.0, frame.w - 18.0, 30.0);
         popup_glass(&desktop, area, 0.5, &for_popups(&Popups { quick_settings: true, ..*popups }, look), 1.0, || {
@@ -466,7 +544,6 @@ pub fn small_popup(ui: &Ui, wallpaper: &Wallpaper, frame: Rect, popups: &Popups,
 fn popup_glass(desktop: &Desktop, area: Rect, scale: f32, look: &notes::Popup, shown: f32, on_it: impl FnOnce()) {
     let paint = desktop.paint;
     let is_normal = look.style == style::NORMAL;
-    let ink = |[r, g, b]: Rgb, alpha: f64| Color { r: r as u8, g: g as u8, b: b as u8, a: alpha as f32 };
     let round = if is_normal { 8.0 } else { look.corner as f32 } * scale;
     paint.inside(area, round, shown, || {
         if is_normal {
@@ -479,13 +556,13 @@ fn popup_glass(desktop: &Desktop, area: Rect, scale: f32, look: &notes::Popup, s
             paint.fill(area, 0.0, ink(shade.color, 1.0 - (1.0 - shade.calm) * (1.0 - shade.alpha)));
             paint.fill(area, 0.0, ink(shade.layer.0, shade.layer.1));
             if look.style != style::SOLID {
-                paint.fill(area, 0.0, Ink::down(area, &[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))]));
+                paint.fill(area, 0.0, Ink::down(area, &whites(&shade::SHINE, 1.0)));
             }
         }
         on_it();
     });
-    if let Some(colors) = shade::glow(look) {
-        for (width, alpha) in shade::glow_lines(look) {
+    if let Some(colors) = shade::glow(look.edge, look.color) {
+        for (width, alpha) in shade::glow_lines(look.glow, shade::ON_POPUPS) {
             let stops: Vec<_> = colors.iter().map(|&(at, color)| (at as f32, ink(color, alpha * shown as f64))).collect();
             paint.outline(area, round, (width as f32 * scale).max(0.8), Ink::corner_to_corner(area, &stops));
         }

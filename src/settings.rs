@@ -2,7 +2,7 @@
 
 use crate::{
     system::{self, Folder, Value},
-    taskbar::look::{CORNER, ClockStyle, Corner, GAP, Look, PopupEdge, Popups, Shape, Style, read_hex, to_hex},
+    taskbar::look::{CORNER, ClockStyle, Corner, GAP, Look, Rim, Popups, Shape, Style, read_hex, to_hex},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -26,6 +26,9 @@ pub struct Settings {
     is_split: bool,
     gap: f64,
     corner: f64,
+    /// Nothing in files from before version 0.5
+    edge: Option<Rim>,
+    glow: f64,
 
     // The clock and the corner
     clock: ClockStyle,
@@ -63,6 +66,8 @@ impl Default for Settings {
             is_split: false,
             gap: 0.0,
             corner: 0.0,
+            edge: None,
+            glow: 0.0,
             clock: ClockStyle::Windows,
             clock_seconds: false,
             clock_date: true,
@@ -76,6 +81,7 @@ impl Default for Settings {
             popups_see_through: Popups::NORMAL.see_through,
         };
         settings.set_look(&Look::NORMAL);
+        settings.edge = None;
         settings
     }
 }
@@ -86,18 +92,25 @@ impl Settings {
         // The color is saved as #AARRGGBB.
         let color = self.color.trim().strip_prefix('#').and_then(|c| read_hex(c.get(c.len().checked_sub(6)?..)?));
         match (style, color) {
-            (Some(style), Some(color)) => Look {
-                style,
-                color,
-                tint: self.tint.clamp(0.0, 1.0),
-                shape: match (self.is_floating, self.is_split) {
+            (Some(style), Some(color)) => {
+                let shape = match (self.is_floating, self.is_split) {
                     (true, true) => Shape::Split,
                     (true, false) => Shape::Floating,
                     _ => Shape::Full,
-                },
-                gap: self.gap.clamp(GAP.0, GAP.1),
-                corner: self.corner.clamp(CORNER.0, CORNER.1),
-            },
+                };
+                // Before version 0.5, glass as wide as the screen never had an edge.
+                let had_none = shape == Shape::Full && style != Style::Normal;
+                Look {
+                    style,
+                    color,
+                    tint: self.tint.clamp(0.0, 1.0),
+                    shape,
+                    gap: self.gap.clamp(GAP.0, GAP.1),
+                    corner: self.corner.clamp(CORNER.0, CORNER.1),
+                    edge: self.edge.unwrap_or(if had_none { Rim::None } else { Rim::Line }),
+                    glow: self.glow.clamp(0.0, 1.0),
+                }
+            }
             _ => Look::NORMAL, // the file was changed into something that isn't a look
         }
     }
@@ -110,6 +123,8 @@ impl Settings {
         self.is_split = look.shape == Shape::Split;
         self.gap = look.gap;
         self.corner = look.corner;
+        self.edge = Some(look.edge);
+        self.glow = look.glow;
     }
 
     pub fn corner(&self) -> Corner {
@@ -127,7 +142,7 @@ impl Settings {
     fn old_popups(&self) -> Popups {
         Popups {
             style: if self.glass_popups { Style::Blur } else { Style::Normal },
-            edge: if self.popups_glow { PopupEdge::Glowbar } else { PopupEdge::Line },
+            edge: if self.popups_glow { Rim::Glowbar } else { Rim::Line },
             tint: self.popups_tint,
             see_through: self.popups_see_through,
             ..Popups::NORMAL
@@ -170,7 +185,12 @@ impl Settings {
         // Not being able to save shouldn't stop the taskbar from working.
         if let (Some(folder), Ok(text)) = (path.parent(), serde_json::to_string_pretty(self)) {
             let _ = fs::create_dir_all(folder);
-            let _ = fs::write(&path, text);
+            // To a spare file first, so a PC that switches off halfway never leaves half a file behind.
+            let spare = path.with_extension("json.new");
+            if fs::write(&spare, &text).and_then(|_| fs::rename(&spare, &path)).is_err() {
+                let _ = fs::remove_file(&spare);
+                let _ = fs::write(&path, text);
+            }
         }
     }
 
@@ -217,7 +237,11 @@ mod tests {
         let look = settings.look();
         assert!(!settings.start_hidden && settings.transparency == 42.5);
         assert_eq!((look.style, to_hex(look.color).as_str(), look.shape, look.gap, look.corner), (Style::Blur, "#0060FF", Shape::Floating, 8.0, 20.0));
+        assert_eq!((look.edge, look.glow), (Rim::Line, 0.5));
         assert_eq!(settings.corner(), Corner::NORMAL);
+        // The same glass, but as wide as the screen
+        let wide: Settings = serde_json::from_str(&old.replace(r#""IsFloating": true"#, r#""IsFloating": false"#)).unwrap();
+        assert_eq!((wide.look().shape, wide.look().edge), (Shape::Full, Rim::None));
     }
 
     #[test]
@@ -243,7 +267,7 @@ mod tests {
         let popups = Popups {
             style: Style::Clear,
             start: false,
-            edge: PopupEdge::Rainbow,
+            edge: Rim::Rainbow,
             corner: 20.0,
             has_own_color: true,
             color: crate::ui::paint::rgb(0x9000FF),
@@ -262,7 +286,7 @@ mod tests {
         let old = r##"{ "Style": "Clear", "Color": "#FF04FFAF", "GlassPopups": true, "PopupsGlow": false, "PopupsTint": 0.0, "PopupsSeeThrough": 1.0 }"##;
         let mut settings: Settings = serde_json::from_str(old).unwrap();
         let popups = settings.corner().popups;
-        assert_eq!(popups, Popups { style: Style::Blur, edge: PopupEdge::Line, tint: 0.0, see_through: 1.0, ..Popups::NORMAL });
+        assert_eq!(popups, Popups { style: Style::Blur, edge: Rim::Line, tint: 0.0, see_through: 1.0, ..Popups::NORMAL });
         settings.set_corner(&settings.corner());
         let again: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(again.corner().popups, popups);

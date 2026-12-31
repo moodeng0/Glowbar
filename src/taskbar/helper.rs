@@ -34,26 +34,30 @@ pub fn folder() -> PathBuf {
 
 /// Explorer needs the helper as a real file, so save it once. The name changes with its contents.
 pub fn file() -> Option<&'static Path> {
-    static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
-    FILE.get_or_init(|| {
-        let mut hash = DefaultHasher::new();
-        hash.write(HELPER);
-        let folder = folder();
-        let path = folder.join(format!("helper-{:08x}.dll", hash.finish() as u32));
-        fs::create_dir_all(&folder).ok()?;
-        if fs::read(&path).ok().as_deref() != Some(HELPER) {
-            fs::write(&path, HELPER).ok()?;
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    if FILE.get().is_none() {
+        let _ = FILE.set(save_file()?); // if it didn't work now, it can the next time
+    }
+    FILE.get().map(PathBuf::as_path)
+}
+
+fn save_file() -> Option<PathBuf> {
+    let mut hash = DefaultHasher::new();
+    hash.write(HELPER);
+    let folder = folder();
+    let path = folder.join(format!("helper-{:08x}.dll", hash.finish() as u32));
+    fs::create_dir_all(&folder).ok()?;
+    if fs::read(&path).ok().as_deref() != Some(HELPER) {
+        fs::write(&path, HELPER).ok()?;
+    }
+    let _ = let_sandboxed_read(&path);
+    for old in fs::read_dir(&folder).ok()?.flatten() {
+        let name = old.file_name().to_string_lossy().to_string();
+        if old.path() != path && name.starts_with("helper-") && name.ends_with(".dll") {
+            let _ = fs::remove_file(old.path()); // fails while Explorer still has it open
         }
-        let _ = let_sandboxed_read(&path);
-        for old in fs::read_dir(&folder).ok()?.flatten() {
-            let name = old.file_name().to_string_lossy().to_string();
-            if old.path() != path && name.starts_with("helper-") && name.ends_with(".dll") {
-                let _ = fs::remove_file(old.path()); // fails while Explorer still has it open
-            }
-        }
-        Some(path)
-    })
-    .as_deref()
+    }
+    Some(path)
 }
 
 /// Adds "sandboxed programs may read this" to a file's permissions, and leaves the rest as it is.

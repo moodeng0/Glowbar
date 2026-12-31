@@ -13,7 +13,7 @@
 **[Download](https://github.com/moodeng0/Glowbar/releases/latest)** |
 [Report a bug](https://github.com/moodeng0/Glowbar/issues/new)
 
-<img src="docs/glowbar.png" alt="The Glowbar window with the Ocean look: the apps and a big clock on separate pieces of blue glass, and the Start menu and quick settings made of glass with a glowing edge">
+<img src="docs/glowbar.png" alt="The Glowbar window with the Aurora look: the apps and a big clock on separate pieces of dark glass with a glowing green and blue edge, and the Start menu and quick settings to match">
 
 </div>
 
@@ -32,6 +32,7 @@ It's one small file of less than 2 MB. There are no ads, no tracking and nothing
 - **Solid.** One flat color, any color.
 - **Floating bar.** Leave space around the bar and make the corners as round as you like.
 - **Split bar.** Your apps and the clock get their own pieces of glass.
+- **Glowing edge.** Light up the edge of the taskbar in Glowbar's colors, your own color or a rainbow, as strong as you like. Or keep a thin line, or no edge at all.
 - **Any side of the screen.** Put the taskbar on the left, top, right or bottom.
 - **Icons left or center.** You choose where your apps sit.
 - **Tint.** Pick a color and choose how much of it you want.
@@ -39,7 +40,7 @@ It's one small file of less than 2 MB. There are no ads, no tracking and nothing
 - **A tidy corner.** Hide the little arrow or the language button.
 - **Glass pop-ups.** Start, quick settings, notifications, the calendar and the hidden icons can be clear, blurred or a solid color too.
 - **Your own pop-ups.** Choose which ones change, their color, how round they are, and an edge that glows in Glowbar's colors, your color or a rainbow.
-- **One-click looks.** Crystal, Frost, Smoke, Ocean, Sunset and Mint.
+- **One-click looks.** Aurora, Crystal, Frost, Smoke, Neon, Ocean, Sunset and Mint.
 - **Easy to undo.** Pick Normal, or just exit, and the usual look comes back.
 - **Stays out of the way.** It can start with Windows and sit in the tray.
 

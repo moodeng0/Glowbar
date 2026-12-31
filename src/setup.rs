@@ -11,7 +11,8 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    thread::sleep,
+    sync::mpsc::channel,
+    thread::{self, sleep},
     time::Duration,
 };
 use windows::{
@@ -45,11 +46,11 @@ fn apps_list() -> String {
     format!(r"{}\Uninstall\Glowbar", system::WINDOWS)
 }
 
-/// Windows runs everything listed here once, the next time you sign in.
+/// Windows runs everything listed here once, the next time you sign in. Up to version 0.4 there could be something of
+/// Glowbar's in it.
 fn next_sign_in() -> String {
     format!(r"{}\RunOnce", system::WINDOWS)
 }
-const HIDDEN: u32 = 0x08000000;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -98,53 +99,95 @@ pub fn has_desktop_shortcut() -> bool {
     shortcut_in(Folder::Desktop).exists()
 }
 
-fn explain(problem: io::Error) -> String {
-    format!("That didn't work: {problem}")
+/// Says which step went wrong, and what Windows says about it.
+fn explain(step: &str) -> impl FnOnce(io::Error) -> String {
+    move |problem| {
+        let words = problem.to_string();
+        format!("{step}: {}", words.split(" (os error").next().unwrap_or_default())
+    }
 }
 
 // ---- Installing ----
 
-/// Stops with a few words about what's wrong if it can't.
-pub fn install(starts_with_windows: bool, on_desktop: bool) -> std::result::Result<(), String> {
+/// Stops with a few words about what's wrong if it can't. `say` hears what it's doing.
+pub fn install(starts_with_windows: bool, on_desktop: bool, say: &dyn Fn(&'static str)) -> std::result::Result<(), String> {
+    say("Getting ready…");
     close_running_copy()?;
-    copy_app().map_err(explain)?;
-    unsafe { _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    make_shortcut(&shortcut_in(Folder::StartMenu)).map_err(|e| explain(e.into()))?;
-    if on_desktop {
-        make_shortcut(&shortcut_in(Folder::Desktop)).map_err(|e| explain(e.into()))?;
-    } else {
-        let _ = fs::remove_file(shortcut_in(Folder::Desktop));
-    }
-    set_starts_with_windows(starts_with_windows, &app());
-    add_to_apps_list();
-    system::remove(&next_sign_in(), "Glowbar"); // it was removed before, and is wanted again
-    delete_leftovers();
-    Ok(())
-}
-
-fn copy_app() -> io::Result<()> {
-    fs::create_dir_all(folder())?;
+    say("Copying Glowbar…");
+    clear_leftovers();
+    fs::create_dir_all(folder()).map_err(explain("Couldn't make a folder for Glowbar"))?;
     // Copy to a spare name first, so stopping halfway never leaves a broken app behind.
     let spare = app().with_extension("exe.new");
     // Reading and writing it ourselves leaves out the "this came from the internet" mark.
-    let done = fs::read(this_file()).and_then(|bytes| fs::write(&spare, bytes)).and_then(|_| {
-        // The old file stays locked for a moment after the app closes.
-        retry(|| fs::rename(&spare, app()))
-    });
+    let bytes = fs::read(this_file()).map_err(explain("Couldn't read the setup file"))?;
+    let done = fs::write(&spare, bytes).map_err(explain("Couldn't save Glowbar on this PC"));
+    let done = done.and_then(|_| replace(&app(), &spare).map_err(explain("Couldn't put the new Glowbar in place")));
     if done.is_err() {
         let _ = fs::remove_file(&spare);
     }
-    done
+    done?;
+
+    say("Adding Glowbar to Windows…");
+    system::remove(&next_sign_in(), "Glowbar"); // it was removed before, and is wanted again
+    set_starts_with_windows(starts_with_windows, &app());
+    add_to_apps_list();
+    delete_old_files();
+    // Some antivirus apps hold a new shortcut up until you answer a question.
+    let (tell, result) = channel();
+    thread::spawn(move || _ = tell.send(add_shortcuts(on_desktop)));
+    result.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| {
+        Err("Glowbar is installed, but adding its shortcuts got stuck. An antivirus app may be waiting for an answer.".into())
+    })
 }
 
-fn retry(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    for _ in 0..20 {
-        if action().is_ok() {
+/// Glowbar works without any of these, so it tries both.
+fn add_shortcuts(on_desktop: bool) -> std::result::Result<(), String> {
+    unsafe { _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let menu = make_shortcut(&shortcut_in(Folder::StartMenu));
+    let desktop = if on_desktop {
+        make_shortcut(&shortcut_in(Folder::Desktop))
+    } else {
+        let _ = fs::remove_file(shortcut_in(Folder::Desktop));
+        Ok(())
+    };
+    menu.map_err(|e| explain("Glowbar is installed, but it couldn't be added to the Start menu")(e.into()))?;
+    desktop.map_err(|e| explain("Glowbar is installed, but its desktop shortcut couldn't be made")(e.into()))
+}
+
+/// Puts the new copy where the old one is.
+fn replace(app: &Path, new: &Path) -> io::Result<()> {
+    // The old file stays locked for a moment after the app closes.
+    for _ in 0..10 {
+        if fs::rename(new, app).is_ok() {
             return Ok(());
         }
         sleep(Duration::from_millis(250));
     }
-    action()
+    fs::metadata(new)?; // if something took the new one away, keep the old one
+    // Windows never replaces a program that's still running, such as a copy that got stuck. But it can be moved.
+    let old = move_away(app)?;
+    fs::rename(new, app).inspect_err(|_| _ = fs::rename(&old, app))
+}
+
+/// Where files go that can't be deleted yet, because something still uses them. Windows cleans this folder up too.
+fn leftovers() -> PathBuf {
+    system::folder(Folder::Local).join("Temp").join("Glowbar")
+}
+
+fn move_away(file: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(leftovers())?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let free = (1..).map(|number| leftovers().join(format!("Old {number} {name}"))).find(|path| !path.exists()).unwrap_or_default();
+    fs::rename(file, &free)?;
+    Ok(free)
+}
+
+/// Deletes what isn't used anymore.
+pub fn clear_leftovers() {
+    for old in fs::read_dir(leftovers()).into_iter().flatten().flatten() {
+        let _ = fs::remove_file(old.path());
+    }
+    let _ = fs::remove_dir(leftovers());
 }
 
 fn make_shortcut(path: &Path) -> Result<()> {
@@ -164,7 +207,7 @@ fn add_to_apps_list() {
         ("DisplayName", text("Glowbar".into())),
         ("DisplayVersion", text(VERSION.into())),
         ("DisplayIcon", text(app.display().to_string())),
-        ("Publisher", text("Glowbar".into())),
+        ("Publisher", text("Glowware".into())),
         ("InstallLocation", text(folder().display().to_string())),
         ("UninstallString", text(format!("\"{}\" {REMOVE}", app.display()))),
         ("EstimatedSize", Value::Number((size() / 1024) as u32)), // in KB
@@ -176,7 +219,7 @@ fn add_to_apps_list() {
 }
 
 /// Version 0.1 was made with .NET, which unpacked a few files into the temp folder.
-fn delete_leftovers() {
+fn delete_old_files() {
     if cfg!(feature = "film") {
         return; // a test copy leaves the real one alone
     }
@@ -192,31 +235,32 @@ pub fn open_app() {
 
 // ---- Removing ----
 
-pub fn remove(also_settings: bool) -> std::result::Result<(), String> {
+pub fn remove(also_settings: bool, say: &dyn Fn(&'static str)) -> std::result::Result<(), String> {
+    say("Putting the normal taskbar back…");
     close_running_copy()?;
+    say("Removing Glowbar…");
+    clear_leftovers();
+    // This is the program that's running now. It can't delete itself, but it can move out of the way.
+    if app().exists() {
+        move_away(&app()).map_err(explain("Couldn't remove Glowbar"))?;
+    }
+    let _ = fs::remove_dir(folder()); // stays if there's something of yours in it
     set_starts_with_windows(false, &app());
     let _ = fs::remove_file(shortcut_in(Folder::StartMenu));
     let _ = fs::remove_file(shortcut_in(Folder::Desktop));
     if also_settings {
         Settings::delete_all();
     }
-    delete_leftovers();
-    // Windows Explorer keeps the helper open until it closes, so what can't be deleted now goes at the next sign-in.
-    let helper = helper::folder();
-    if helper.exists() && fs::remove_dir_all(&helper).is_err() {
-        system::write(&next_sign_in(), "Glowbar", Value::Text(format!("cmd.exe /d /c rmdir /s /q \"{}\"", helper.display())));
+    delete_old_files();
+    // Windows Explorer keeps the helper open until it closes.
+    for file in fs::read_dir(helper::folder()).into_iter().flatten().flatten().map(|file| file.path()) {
+        if fs::remove_file(&file).is_err() {
+            let _ = move_away(&file);
+        }
     }
+    let _ = fs::remove_dir(helper::folder());
     system::remove_all(&apps_list());
     Ok(())
-}
-
-/// A program can't delete itself while it's running, so this leaves a small hidden command behind that
-/// keeps trying for about 20 seconds. Call it right before closing.
-pub fn delete_app_after_closing() {
-    let (app, folder) = (app(), folder());
-    let (app, folder) = (app.display(), folder.display());
-    let command = format!("for /l %i in (1,1,20) do (del /f /q \"{app}\" & if exist \"{app}\" (ping -n 2 127.0.0.1 >nul) else (rmdir \"{folder}\" & exit))");
-    let _ = Command::new("cmd.exe").raw_arg(format!("/d /c \"{command}\"")).creation_flags(HIDDEN).current_dir(std::env::temp_dir()).spawn();
 }
 
 // ---- Closing the copy that's running now ----
@@ -239,7 +283,8 @@ fn close_running_copy() -> std::result::Result<(), String> {
         }
     }
     if has(CLOSE_SIGNAL, true).is_some() {
-        for _ in 0..50 {
+        // It waits for Windows Explorer to put the normal taskbar back, and that can be busy.
+        for _ in 0..80 {
             if has(OPEN_SIGNAL, false) == Some(false) {
                 return Ok(());
             }
@@ -247,4 +292,29 @@ fn close_running_copy() -> std::result::Result<(), String> {
         }
     }
     Err("Glowbar is still open. Right-click its icon near the clock, click Exit, then try again.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_copy_replaces_the_old_one() {
+        let here = std::env::temp_dir().join(format!("glowbar-replace-{}", std::process::id()));
+        fs::create_dir_all(&here).unwrap();
+        let (app, new) = (here.join("app"), here.join("new"));
+        fs::write(&app, "old").unwrap();
+        assert!(replace(&app, &new).is_err());
+        assert_eq!(fs::read_to_string(&app).unwrap(), "old", "without a new one, the old one stays");
+        fs::write(&new, "new").unwrap();
+        replace(&app, &new).unwrap();
+        assert_eq!((fs::read_to_string(&app).unwrap().as_str(), new.exists()), ("new", false));
+        fs::remove_dir_all(here).unwrap();
+    }
+
+    #[test]
+    fn problems_say_which_step_it_was() {
+        let words = explain("Couldn't save Glowbar on this PC")(io::Error::from_raw_os_error(5));
+        assert!(words.starts_with("Couldn't save Glowbar on this PC: ") && !words.contains("os error"), "{words}");
+    }
 }

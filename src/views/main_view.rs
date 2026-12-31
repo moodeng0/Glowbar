@@ -5,7 +5,7 @@ use crate::{
     app::{NEWS, Shared, USE_NORMAL, Wish},
     settings::Settings,
     taskbar::{
-        look::{CORNER, ClockStyle, Corner, GAP, Look, POPUP_CORNER, PopupEdge, Popups, READY, Shape, Style},
+        look::{CORNER, ClockStyle, Corner, GAP, Look, POPUP_CORNER, Rim, Popups, READY, Shape, Style},
         place::{Edge, Place},
         styler::{State, Styler, is_supported},
     },
@@ -24,7 +24,8 @@ struct Draft {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Glass,
-    Corner,
+    Shape,
+    Clock,
     Popups,
 }
 
@@ -55,6 +56,10 @@ const GOOD: Color = GREEN;
 const WAITING: Color = rgb(0xF5C842);
 const BAD: Color = rgb(0xFF6B5E);
 const QUIET: Color = rgb(0x8A8389);
+
+// Things that glide
+const SCROLLED: u64 = id("right side");
+const OPENED: u64 = id("the tab that just opened");
 
 impl MainView {
     pub fn new(settings: Shared<Settings>, styler: Rc<Styler>) -> Self {
@@ -137,14 +142,28 @@ impl MainView {
 
     // ---- Drawing ----
 
+    /// The color of the light at the top of the window, and at the bottom. It goes with your taskbar.
+    fn light_colors(&self) -> (Color, Color) {
+        let look = &self.draft.look;
+        match look.edge {
+            _ if look.style == Style::Normal => return (GREEN, BLUE),
+            Rim::Glowbar => return (GREEN, BLUE),
+            Rim::Rainbow => return (rgb(0xE0407F), rgb(0x3F6BFF)),
+            Rim::Color => return (look.color, look.color),
+            Rim::None | Rim::Line => {}
+        }
+        // Black doesn't give any light.
+        let is_dark = look.color.r.max(look.color.g).max(look.color.b) < 60;
+        let has_own = look.style == Style::Solid || look.tint >= 0.05;
+        if has_own && !is_dark { (look.color, look.color) } else { (GREEN, BLUE) }
+    }
+
     /// Soft light on the glass. It has the logo's colors, unless you've mixed in one of your own.
     fn draw_light(&self, ui: &mut Ui) {
         if !self.settings.borrow().ambient_glow {
             return;
         }
-        let look = &self.draft.look;
-        let has_own = look.style == Style::Solid || look.style != Style::Normal && look.tint >= 0.05;
-        let (top, bottom) = if has_own { (look.color, look.color) } else { (GREEN, BLUE) };
+        let (top, bottom) = self.light_colors();
         let mut glide = |name: &str, to: Color| {
             let mut part = |n: u64, to: u8| ui.glide(id(name) ^ (n << 8), to as f32, 14.0) as u8;
             Color { r: part(1, to.r), g: part(2, to.g), b: part(3, to.b), a: 1.0 }
@@ -212,9 +231,10 @@ impl MainView {
 
         // Finished looks
         ui.heading("Looks", "A finished look in one click", area.x, looks_title, area.w);
-        let wide = (area.w - 20.0) / 3.0;
+        let row = READY.len() / 2;
+        let wide = (area.w - 10.0 * (row - 1) as f32) / row as f32;
         for (i, (name, look)) in READY.iter().enumerate() {
-            let place = rect(area.x + (i % 3) as f32 * (wide + 10.0), looks + (i / 3) as f32 * (LOOK_HEIGHT + 10.0), wide, LOOK_HEIGHT);
+            let place = rect(area.x + (i % row) as f32 * (wide + 10.0), looks + (i / row) as f32 * (LOOK_HEIGHT + 10.0), wide, LOOK_HEIGHT);
             if ui.picture_choice(name, place, look.looks_like(&self.draft.look), |ui, at| bar_picture::small_and_kept(ui, &self.wallpaper, at, name, look)) {
                 self.draft.look = *look;
             }
@@ -222,17 +242,20 @@ impl MainView {
     }
 
     fn draw_right(&mut self, ui: &mut Ui, area: Rect) {
-        let tab = ui.choices("Part", rect(area.x, area.y, area.w, 34.0), &["Glass", "Clock", "Pop-ups"], self.tab as usize);
+        let tab = ui.choices("Part", rect(area.x, area.y, area.w, 34.0), &["Glass", "Shape", "Clock", "Pop-ups"], self.tab as usize);
         if let Some(i) = tab {
-            self.tab = [Tab::Glass, Tab::Corner, Tab::Popups][i];
+            self.tab = [Tab::Glass, Tab::Shape, Tab::Clock, Tab::Popups][i];
             self.scroll = 0.0;
+            ui.glide_from(SCROLLED, 0.0);
+            ui.glide_from(OPENED, 0.0);
         }
 
         // The rest can scroll, if the window is small. A little wider, for knobs and outlines at the edges.
         let view = rect(area.x - 12.0, area.y + 44.0, area.w + 28.0, area.h - 44.0 + 12.0);
         let height = match self.tab {
-            Tab::Glass => 326.0 + ColorPicker::HEIGHT,
-            Tab::Corner => 304.0,
+            Tab::Glass => 171.0 + ColorPicker::HEIGHT,
+            Tab::Shape => 297.0,
+            Tab::Clock => 304.0,
             Tab::Popups if self.draft.corner.popups.has_own_color => 466.0 + ColorPicker::HEIGHT,
             Tab::Popups => 452.0,
         };
@@ -243,13 +266,34 @@ impl MainView {
             self.scroll -= turns * 56.0;
         }
         self.scroll = self.scroll.clamp(0.0, most);
-        let down = ui.glide(id("right side"), self.scroll, 24.0);
-        let inside = rect(area.x, view.y + 6.0 - down, area.w, height);
-        ui.inside(view, |ui| match self.tab {
-            Tab::Glass => self.draw_glass(ui, inside),
-            Tab::Corner => self.draw_corner(ui, inside),
-            Tab::Popups => self.draw_popups(ui, inside),
-        });
+        let down = ui.glide(SCROLLED, self.scroll, 24.0);
+        // The next one fades in, and slides up a little.
+        let shown = ui.glide(OPENED, 1.0, 15.0);
+        let inside = rect(area.x, view.y + 6.0 - down + (1.0 - shown) * 10.0, area.w, height);
+        let mut draw = |ui: &mut Ui| {
+            ui.inside(view, |ui| match self.tab {
+                Tab::Glass => self.draw_glass(ui, inside),
+                Tab::Shape => self.draw_shape(ui, inside),
+                Tab::Clock => self.draw_clock(ui, inside),
+                Tab::Popups => self.draw_popups(ui, inside),
+            });
+        };
+        if shown < 1.0 {
+            let paint = ui.paint;
+            paint.inside(view, 0.0, shown, || draw(ui));
+        } else {
+            draw(ui);
+        }
+        // The Tab key can go to something that's scrolled away.
+        if let Some(place) = ui.new_focus().filter(|place| place.x >= view.x && place.y > area.y + 34.0) {
+            const ROOM: f32 = 14.0;
+            let top = place.y - inside.y - ROOM;
+            let scroll = self.scroll.min(top).max(top + place.h + 2.0 * ROOM - view.h + 12.0).clamp(0.0, most);
+            if scroll != self.scroll {
+                self.scroll = scroll;
+                ui.keep_moving();
+            }
+        }
         if most > 0.0 {
             let part = view.h / (view.h + most);
             let bar = rect(view.right() - 5.0, view.y + down / most * view.h * (1.0 - part), 3.0, view.h * part);
@@ -281,24 +325,6 @@ impl MainView {
         }
 
         y += 64.0 + 16.0;
-        ui.heading("Shape", "", x, y, w);
-        y += 30.0;
-        let shapes = [Shape::Full, Shape::Floating, Shape::Split];
-        let floats = self.draft.look.floats();
-        let chosen = if floats { self.draft.look.shape as usize } else { 0 };
-        if let Some(i) = ui.choices("Shape", rect(x, y, w, 32.0), &["Full width", "Floating", "Split"], chosen) {
-            self.use_a_style();
-            self.draft.look.shape = shapes[i];
-        }
-        y += 42.0;
-        ui.enabled(floats, |ui| {
-            let look = &mut self.draft.look;
-            let whole = |value: f64| format!("{value:.0}");
-            Self::slider(ui, "Corners", rect(x, y, w, 24.0), &mut look.corner, CORNER, 1.0, whole);
-            Self::slider(ui, "Gap", rect(x, y + 30.0, w, 24.0), &mut look.gap, GAP, 1.0, whole);
-        });
-
-        y += 54.0 + 16.0;
         let uses_tint = matches!(self.draft.look.style, Style::Clear | Style::Blur);
         ui.heading("Color", if uses_tint && self.draft.look.tint < 0.005 { "Move Tint to see it" } else { "" }, x, y, w);
         y += 28.0;
@@ -312,7 +338,58 @@ impl MainView {
         }
     }
 
-    fn draw_corner(&mut self, ui: &mut Ui, area: Rect) {
+    fn draw_shape(&mut self, ui: &mut Ui, area: Rect) {
+        let (x, w, mut y) = (area.x, area.w, area.y);
+        ui.heading("Shape", "", x, y, w);
+        y += 29.0;
+        let floats = self.draft.look.floats();
+        let chosen = if floats { self.draft.look.shape } else { Shape::Full };
+        let wide = (w - 20.0) / 3.0;
+        for (i, (shape, name)) in [(Shape::Full, "Full width"), (Shape::Floating, "Floating"), (Shape::Split, "Split")].into_iter().enumerate() {
+            let style = if self.draft.look.style == Style::Normal { Style::Blur } else { self.draft.look.style };
+            let look = Look { style, shape, ..self.draft.look };
+            let place = rect(x + i as f32 * (wide + 10.0), y, wide, 64.0);
+            if ui.picture_choice(name, place, shape == chosen, |ui, at| bar_picture::small(ui, &self.wallpaper, at, &look)) {
+                self.use_a_style();
+                self.draft.look.shape = shape;
+            }
+        }
+        y += 64.0 + 12.0;
+        ui.enabled(floats, |ui| {
+            let look = &mut self.draft.look;
+            let whole = |value: f64| format!("{value:.0}");
+            Self::slider(ui, "Corners", rect(x, y, w, 24.0), &mut look.corner, CORNER, 1.0, whole);
+            Self::slider(ui, "Gap", rect(x, y + 28.0, w, 24.0), &mut look.gap, GAP, 1.0, whole);
+        });
+
+        y += 52.0 + 16.0;
+        ui.heading("Edge", "Make it glow", x, y, w);
+        y += 30.0;
+        let is_normal = self.draft.look.style == Style::Normal;
+        if let Some(edge) = Self::edges(ui, "Taskbar edge", rect(x, y, w, 32.0), if is_normal { Rim::None } else { self.draft.look.edge }) {
+            self.use_a_style();
+            self.draft.look.edge = edge;
+        }
+        y += 32.0 + 10.0;
+        ui.enabled(!is_normal && self.draft.look.edge.glows(), |ui| {
+            Self::slider(ui, "Glow", rect(x, y, w, 24.0), &mut self.draft.look.glow, (0.0, 1.0), 0.02, |value| format!("{:.0}%", value * 100.0));
+        });
+        y += 24.0 + 4.0;
+        let hint = match self.draft.look.edge {
+            _ if is_normal => "",
+            Rim::Color => "It glows in the color from the Glass tab.",
+            _ => "",
+        };
+        ui.paint.text(hint, rect(x, y, w, 18.0), Font::new(12.0), Align::Left, SOFT);
+    }
+
+    /// The five edges, for the taskbar and for the pop-ups. Returns the one that was just picked.
+    fn edges(ui: &mut Ui, name: &str, area: Rect, now: Rim) -> Option<Rim> {
+        let chosen = Rim::ALL.iter().position(|(edge, _)| *edge == now).unwrap_or(0);
+        ui.choices(name, area, &Rim::ALL.map(|(_, name)| name), chosen).map(|i| Rim::ALL[i].0)
+    }
+
+    fn draw_clock(&mut self, ui: &mut Ui, area: Rect) {
         const ROW: f32 = 28.0;
         let (x, w, mut y) = (area.x, area.w, area.y);
         ui.heading("Clock", "", x, y, w);
@@ -373,9 +450,8 @@ impl MainView {
 
             ui.heading("Edge", "", x, y, w);
             y += 30.0;
-            let chosen = PopupEdge::ALL.iter().position(|(edge, _)| *edge == popups.edge).unwrap_or(0);
-            if let Some(i) = ui.choices("Edge", rect(x, y, w, 32.0), &PopupEdge::ALL.map(|(_, name)| name), chosen) {
-                popups.edge = PopupEdge::ALL[i].0;
+            if let Some(edge) = Self::edges(ui, "Edge", rect(x, y, w, 32.0), popups.edge) {
+                popups.edge = edge;
             }
             y += 32.0 + 8.0;
         });
@@ -455,7 +531,11 @@ impl MainView {
         }
         let (words, dot) = self.status();
         ui.state.status = words.to_string();
-        ui.paint.dot(area.x + EDGE + 4.0, area.middle(), 8.0, dot);
+        let (x, y) = (area.x + EDGE + 4.0, area.middle());
+        if dot != QUIET {
+            light(ui.paint, rect(x - 13.0, y - 13.0, 26.0, 26.0), dot, 0.42);
+        }
+        ui.paint.dot(x, y, 8.0, dot);
         ui.paint.text(words, rect(area.x + EDGE + 17.0, area.y, end - area.x - EDGE - 29.0, area.h), NORMAL, Align::Left, TEXT);
     }
 }

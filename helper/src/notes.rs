@@ -10,14 +10,14 @@ pub const HELPER_ID: u128 = 0x5B0A3D52_6C0B_4B0E_9C57_0F6E2A7D41B8;
 
 /// Explorer keeps an old helper until it restarts, so raise this after any change to the helper.
 /// Each version has its own notes, so an old one just sleeps.
-pub const VERSION: i32 = 9;
+pub const VERSION: i32 = 10;
 
 /// The full name of one of the shared things:
 /// - "Notes": the memory itself
 /// - "Asked" and "Answered": wake the other one up
 /// - "Here": Glowbar holds on to it while it runs. When the helper can take it, Glowbar is gone.
 pub fn name(process: u32, what: &str) -> String {
-    let version = option_env!("GLOWBAR_DEV").unwrap_or("9");
+    let version = option_env!("GLOWBAR_DEV").unwrap_or("10");
     format!("Local\\Glowbar.{version}.{process}.{what}")
 }
 
@@ -50,8 +50,10 @@ notes! {
     gap: AtomicI32,
     /// Glowbar: how round the corners are
     corner: AtomicI32,
-    /// Glowbar: 1 for a thin light edge
-    light: AtomicI32,
+    /// Glowbar: one of the edges below
+    edge: AtomicI32,
+    /// Glowbar: how strong a glowing edge is, up to 100
+    glow: AtomicI32,
     /// Glowbar: 1 to put the apps and the clock on their own pieces of glass
     split: AtomicI32,
     /// Glowbar: the side of the screen the taskbar is on
@@ -73,7 +75,7 @@ notes! {
     popup_corner: AtomicI32,
     /// Glowbar: one of the edges below
     popup_edge: AtomicI32,
-    /// Glowbar: how strong a glowing edge is, up to 100
+    /// Glowbar: the same as for the taskbar
     popup_glow: AtomicI32,
 }
 
@@ -119,7 +121,7 @@ pub mod edge {
     pub const LINE: i32 = 1;
     /// A glow in the logo's colors
     pub const GLOWBAR: i32 = 2;
-    /// A glow in the pop-ups' own color
+    /// A glow in the color you picked
     pub const COLOR: i32 = 3;
     pub const RAINBOW: i32 = 4;
 }
@@ -131,7 +133,8 @@ pub struct Look {
     pub color: u32,
     pub gap: i32,
     pub corner: i32,
-    pub light: bool,
+    pub edge: i32,
+    pub glow: i32,
     pub split: bool,
     pub side: i32,
     pub clock: i32,
@@ -158,7 +161,8 @@ impl Look {
             color: notes.color.load(SeqCst),
             gap: notes.gap.load(SeqCst),
             corner: notes.corner.load(SeqCst),
-            light: notes.light.load(SeqCst) != 0,
+            edge: notes.edge.load(SeqCst),
+            glow: notes.glow.load(SeqCst),
             split: notes.split.load(SeqCst) != 0,
             side: notes.side.load(SeqCst),
             clock: notes.clock.load(SeqCst),
@@ -180,7 +184,8 @@ impl Look {
         notes.color.store(self.color, SeqCst);
         notes.gap.store(self.gap, SeqCst);
         notes.corner.store(self.corner, SeqCst);
-        notes.light.store(self.light as i32, SeqCst);
+        notes.edge.store(self.edge, SeqCst);
+        notes.glow.store(self.glow, SeqCst);
         notes.split.store(self.split as i32, SeqCst);
         notes.side.store(self.side, SeqCst);
         notes.clock.store(self.clock, SeqCst);

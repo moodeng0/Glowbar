@@ -380,6 +380,17 @@ impl Painter {
         });
     }
 
+    /// Colored light around a rounded box, for something that asks to be clicked.
+    pub fn halo(&self, area: Rect, corner: f32, colors: &[(f32, Color)], strength: f32) {
+        const REACH: i32 = 12;
+        for i in 0..REACH {
+            let left = 1.0 - (i as f32 + 0.5) / REACH as f32;
+            let stops: Vec<_> = colors.iter().map(|&(at, color)| (at, color.with((0.34 * strength * left * left).min(1.0)))).collect();
+            let ring = area.inset(-(i as f32) - 1.0);
+            self.outline(ring, corner + i as f32 + 1.0, 1.0, Ink::corner_to_corner(ring, &stops));
+        }
+    }
+
     // ---- Words ----
 
     fn format(&self, font: Font) -> Result<IDWriteTextFormat> {

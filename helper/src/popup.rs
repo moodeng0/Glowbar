@@ -2,8 +2,8 @@
 //! their own. Most of them run in programs of their own, so each of those has its own helper. All of this runs on the
 //! pop-up's own thread.
 
-use crate::{glass, log, notes::{Popup, edge, style, which}, safely, shade::{self, Rgb, Shade}, windows::*, xaml};
-use std::cell::RefCell;
+use crate::{glass::{self, pack}, log, notes::{Popup, edge, style, which}, safely, shade::{self, Shade}, windows::*, xaml};
+use std::{cell::RefCell, mem::ManuallyDrop};
 use windows_collections::IVector;
 use windows_core::*;
 
@@ -46,7 +46,8 @@ const MOST_ARGUING: u32 = 200;
 const NAME: &str = "GlowbarGlass";
 
 thread_local! {
-    static GLASSED: RefCell<Vec<Glassed>> = const { RefCell::new(Vec::new()) };
+    /// Windows takes its own pieces apart before this thread ends, so then there's nothing left to give back.
+    static GLASSED: RefCell<ManuallyDrop<Vec<Glassed>>> = const { RefCell::new(ManuallyDrop::new(Vec::new())) };
 }
 
 /// Windows reacts to a new background straight away, and calls `changed`. So the list is never kept open while setting one.
@@ -127,7 +128,7 @@ pub fn draw(panel: &FrameworkElement, look: Popup) -> Result<()> {
     object.SetValue(&properties.background, &glass)?;
     // The rest only makes it nicer, so a pop-up that doesn't want it still gets the glass.
     safely("drawing the line", || {
-        let line = match (look.edge, glow(&look, shade::glow_lines(&look)[0].1)?) {
+        let line = match (look.edge, glow(&look, shade::glow_lines(look.glow, shade::ON_POPUPS)[0].1)?) {
             (_, Some(glow)) => glow,
             (edge::NONE, _) => glass::solid(0)?,
             _ => glass::edge()?,
@@ -175,10 +176,6 @@ fn changed(panel: &FrameworkElement) -> Result<()> {
     panel.cast::<IDependencyObject>()?.SetValue(&background, &glass)
 }
 
-fn pack([r, g, b]: Rgb, alpha: f64) -> Color {
-    Color { a: (alpha * 255.0) as u8, r: r as u8, g: g as u8, b: b as u8 }
-}
-
 fn brush(shade: &Shade) -> Result<Brush> {
     if !shade.blurs {
         return SolidColorBrush::CreateInstanceWithColor(pack(shade.color, shade.alpha))?.cast();
@@ -196,9 +193,8 @@ fn brush(shade: &Shade) -> Result<Brush> {
 }
 
 fn glow(look: &Popup, alpha: f64) -> Result<Option<Brush>> {
-    let Some(colors) = shade::glow(look) else { return Ok(None) };
-    let stops: Vec<_> = colors.into_iter().map(|(at, color)| (at, pack(color, alpha))).collect();
-    glass::gradient(&stops, Point { x: 1.0, y: 1.0 }).map(Some)
+    let Some(colors) = shade::glow(look.edge, look.color) else { return Ok(None) };
+    glass::glowing(&colors, alpha, Point { x: 1.0, y: 1.0 }).map(Some)
 }
 
 /// Your color, the shine at the top and the glow along the edges, behind everything else on the panel.
@@ -254,10 +250,9 @@ fn make_light(look: &Popup, shade: &Shade) -> Result<UIElement> {
         add(Some(SolidColorBrush::CreateInstanceWithColor(pack(color, alpha))?.cast()?), None)?;
     }
     if look.style != style::SOLID {
-        let white = |alpha| glass::color(0xFFFFFFFF, alpha);
-        add(Some(glass::gradient(&[(0.0, white(0.09)), (0.4, white(0.02)), (1.0, white(0.0))], Point { x: 0.25, y: 1.0 })?), None)?;
+        add(Some(glass::white(&shade::SHINE, Point { x: 0.25, y: 1.0 })?), None)?;
     }
-    for (width, alpha) in shade::glow_lines(look).into_iter().skip(1).filter(|(_, alpha)| *alpha > 0.0) {
+    for (width, alpha) in shade::glow_lines(look.glow, shade::ON_POPUPS).into_iter().skip(1).filter(|(_, alpha)| *alpha > 0.0) {
         if let Some(glow) = glow(look, alpha)? {
             add(None, Some((glow, width)))?;
         }

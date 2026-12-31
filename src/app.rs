@@ -103,6 +103,7 @@ fn run_app(words: &[String]) {
     let app = Rc::new(App { settings, styler, news, main, options: RefCell::new(None), tray, is_quitting: Cell::new(false) });
     APP.with(|current| *current.borrow_mut() = Some(app.clone()));
     let watch = watch_for_popups();
+    setup::clear_leftovers();
     if !starts_hidden {
         app.open();
     }
@@ -173,9 +174,10 @@ impl App {
 
     fn hide(&self) {
         self.main.hide();
-        let mut settings = self.settings.borrow_mut();
+        let Ok(mut settings) = self.settings.try_borrow_mut() else { return };
         if !std::mem::replace(&mut settings.has_shown_tray_tip, true) {
             settings.save();
+            drop(settings);
             self.tray.tip(w!("Glowbar is still running"), w!("It keeps your taskbar's look. Right-click this icon to exit."));
         }
     }
@@ -216,7 +218,7 @@ pub fn grant(wish: Wish) {
 fn watch_for_popups() -> HWINEVENTHOOK {
     unsafe extern "system" fn came_to_front(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
         let Some(app) = current() else { return };
-        let popups = app.settings.borrow().corner().popups;
+        let Ok(popups) = app.settings.try_borrow().map(|s| s.corner().popups) else { return };
         if popups.is_on()
             && let Some(process) = popup_behind(window.0 as isize, &popups)
         {

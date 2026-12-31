@@ -7,13 +7,23 @@ use crate::{
     setup,
     ui::{Ui, paint::*, widgets::*, window::View},
 };
-use std::{sync::mpsc::Receiver, sync::mpsc::channel, thread};
+use std::{
+    sync::mpsc::{Receiver, channel},
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(PartialEq)]
 enum Step {
     Ready,
     Working,
     Finished,
+}
+
+/// What the thread that does the work has to say
+enum Report {
+    Doing(&'static str),
+    Done(Result<(), String>),
 }
 
 pub struct SetupView {
@@ -24,7 +34,8 @@ pub struct SetupView {
     starts: bool,
     on_desktop: bool,
     also_settings: bool,
-    result: Option<Receiver<Result<(), String>>>,
+    reports: Option<Receiver<Report>>,
+    since: Instant,
     /// From 0 to 1
     progress: f32,
     /// Seconds since the window opened, for the logo that floats around
@@ -32,6 +43,8 @@ pub struct SetupView {
 }
 
 const MOST: f32 = 24.0;
+/// After this long, something is holding it up, and it's better to try again.
+const TOO_LONG: Duration = Duration::from_secs(45);
 
 impl SetupView {
     pub fn new(is_removing: bool) -> Self {
@@ -43,27 +56,44 @@ impl SetupView {
             starts: setup::is_installed() && starts_with_windows(),
             on_desktop: setup::has_desktop_shortcut(),
             also_settings: false,
-            result: None,
+            reports: None,
+            since: Instant::now(),
             progress: 0.0,
             time: 0.0,
         }
     }
 
     fn start(&mut self) {
-        let (sender, result) = channel();
+        let (sender, reports) = channel();
         let (is_removing, starts, on_desktop, also_settings) = (self.is_removing, self.starts, self.on_desktop, self.also_settings);
         thread::spawn(move || {
-            let _ = sender.send(if is_removing { setup::remove(also_settings) } else { setup::install(starts, on_desktop) });
+            let say = |doing| _ = sender.send(Report::Doing(doing));
+            let result = if is_removing { setup::remove(also_settings, &say) } else { setup::install(starts, on_desktop, &say) };
+            let _ = sender.send(Report::Done(result));
         });
-        self.result = Some(result);
+        self.reports = Some(reports);
+        self.since = Instant::now();
         self.step = Step::Working;
         (self.has_problem, self.progress) = (false, 0.0);
-        self.note = if is_removing { "Putting the normal taskbar back…" } else { "Copying Glowbar…" }.into();
+    }
+
+    fn is_stuck(&self) -> bool {
+        self.step == Step::Working && self.since.elapsed() > TOO_LONG
     }
 
     fn check(&mut self) {
-        let Some(result) = self.result.as_ref().and_then(|r| r.try_recv().ok()) else { return };
-        self.result = None;
+        if self.is_stuck() {
+            self.note = "This takes longer than it should. You can close this window and try again.".into();
+        }
+        let Some(report) = self.reports.as_ref().and_then(|r| r.try_recv().ok()) else { return };
+        let result = match report {
+            Report::Doing(doing) => {
+                self.note = doing.into();
+                return;
+            }
+            Report::Done(result) => result,
+        };
+        self.reports = None;
         match result {
             Ok(()) => {
                 self.step = Step::Finished;
@@ -87,7 +117,7 @@ impl SetupView {
             (Step::Finished, true) => "Glowbar is gone",
             (Step::Finished, false) => "You're all set",
             (_, true) => "Remove Glowbar?",
-            (_, false) => "Clear, Blurred or Solid\nFloating or Split\nAny Color, Any Side\nA Better Clock",
+            (_, false) => "Clear, Blurred or Solid\nFloating, Split or Glowing\nAny Color, Any Side\nA Better Clock",
         }
     }
 
@@ -144,7 +174,7 @@ impl View for SetupView {
         if ui.icon_button("Minimize", minimize, "\u{E921}") {
             ui.wish(Wish::Minimize);
         }
-        ui.enabled(self.step != Step::Working, |ui| {
+        ui.enabled(self.step != Step::Working || self.is_stuck(), |ui| {
             if ui.icon_button("Close", close, "\u{E8BB}") {
                 ui.wish(Wish::Close);
             }
@@ -216,12 +246,7 @@ impl View for SetupView {
     }
 
     fn closing(&mut self) -> Option<Wish> {
-        if self.step == Step::Working {
-            return Some(Wish::Minimize); // almost done, and stopping halfway helps nobody
-        }
-        if self.is_removing && self.step == Step::Finished {
-            setup::delete_app_after_closing();
-        }
-        None
+        // Almost done, and stopping halfway helps nobody.
+        (self.step == Step::Working && !self.is_stuck()).then_some(Wish::Minimize)
     }
 }

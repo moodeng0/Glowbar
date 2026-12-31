@@ -76,9 +76,12 @@ pub struct Window {
     view: RefCell<Box<dyn View>>,
     state: RefCell<State>,
     screen: RefCell<Option<Screen>>,
+    has_clock: bool,
     size: Cell<(u32, u32)>,
     scale: Cell<f32>,
     is_drawing: Cell<bool>,
+    /// The first half of a letter that comes in two parts, such as an emoji
+    half_letter: Cell<u32>,
     /// Only there once a screen reader asked for it
     reader: RefCell<Option<Reader>>,
 }
@@ -112,12 +115,14 @@ impl Window {
             let window = Rc::new(Self {
                 kind,
                 handle: Cell::default(),
+                has_clock: view.has_clock(),
                 view: RefCell::new(view),
                 state: RefCell::default(),
                 screen: RefCell::new(None),
                 size: Cell::new((1, 1)),
                 scale: Cell::new(1.0),
                 is_drawing: Cell::new(false),
+                half_letter: Cell::new(0),
                 reader: RefCell::default(),
             });
             // Windows holds on to one, until the window is gone.
@@ -188,7 +193,9 @@ impl Window {
             let how = if IsIconic(self.handle()).as_bool() { SW_RESTORE } else { SW_SHOW };
             let mut moves = BOOL(1);
             let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut moves as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-            self.state.borrow_mut().is_calm = !moves.as_bool();
+            if let Ok(mut state) = self.state.try_borrow_mut() {
+                state.is_calm = !moves.as_bool();
+            }
             self.draw(None); // so it's never empty
             let _ = ShowWindow(self.handle(), how);
             // The settings window, if that one is open
@@ -199,7 +206,13 @@ impl Window {
     pub fn hide(&self) {
         unsafe { _ = ShowWindow(self.handle(), SW_HIDE) };
         // Nobody can see it, so give the memory back.
-        self.screen.borrow_mut().take();
+        self.forget_screen();
+    }
+
+    fn forget_screen(&self) {
+        if let Ok(mut screen) = self.screen.try_borrow_mut() {
+            screen.take();
+        }
     }
 
     pub fn redraw(&self) {
@@ -262,18 +275,20 @@ impl Window {
 
     /// Draws the window, and lets it react to something the mouse or keyboard did.
     fn draw(&self, event: Option<Event>) {
-        // Some of what a window does makes Windows send it a message, and then we'd be here twice.
-        if self.is_drawing.replace(true) {
+        // Some of what a window does makes Windows send it a message, and then we'd be here twice. Asking where the
+        // taskbar is does that too.
+        if self.is_drawing.get() || self.view.try_borrow_mut().is_err() || self.state.try_borrow_mut().is_err() {
             self.redraw();
             return;
         }
+        self.is_drawing.set(true);
         let mut left = event;
         for _ in 0..2 {
             // If the graphics card was reset, start over with a new link to it.
             if self.draw_once(&mut left).is_ok() {
                 break;
             }
-            self.screen.borrow_mut().take();
+            self.forget_screen();
         }
         self.is_drawing.set(false);
 
@@ -482,7 +497,16 @@ impl Window {
                     self.draw(Some(Event::Key(key, is_down(VK_SHIFT))));
                 }
                 WM_CHAR if w.0 >= 32 => {
-                    if let Some(letter) = char::from_u32(w.0 as u32) {
+                    let part = w.0 as u32;
+                    let whole = match part {
+                        0xD800..=0xDBFF => {
+                            self.half_letter.set(part);
+                            return Some(0);
+                        }
+                        0xDC00..=0xDFFF => 0x10000 + ((self.half_letter.replace(0) & 0x3FF) << 10 | part & 0x3FF),
+                        whole => whole,
+                    };
+                    if let Some(letter) = char::from_u32(whole) {
                         self.draw(Some(Event::Letter(letter)));
                     }
                 }
@@ -505,12 +529,14 @@ impl Window {
                 }
                 WM_CLOSE => self.close(),
                 WM_DESTROY => {
-                    self.screen.borrow_mut().take();
-                    self.reader.borrow_mut().take();
+                    self.forget_screen();
+                    if let Ok(mut reader) = self.reader.try_borrow_mut() {
+                        reader.take();
+                    }
                     app::grant(Wish::Closed(self.handle().0 as isize));
                 }
                 WM_QUERYENDSESSION => return Some(1),
-                WM_SHOWWINDOW if self.view.borrow().has_clock() => {
+                WM_SHOWWINDOW if self.has_clock => {
                     if w.0 != 0 {
                         SetTimer(Some(self.handle()), 1, 1000, None);
                     } else {

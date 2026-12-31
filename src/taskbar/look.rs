@@ -53,6 +53,9 @@ pub struct Look {
     pub gap: f64,
     /// How round a floating bar is
     pub corner: f64,
+    pub edge: Rim,
+    /// How strong a glowing edge is, from 0 to 1
+    pub glow: f64,
 }
 
 pub const GAP: (f64, f64) = (2.0, 8.0);
@@ -63,7 +66,7 @@ pub fn to_byte(value: f64) -> u8 {
 }
 
 impl Look {
-    pub const NORMAL: Look = Look { style: Style::Normal, color: rgb(0x1FD49A), tint: 0.3, shape: Shape::Full, gap: 6.0, corner: 14.0 };
+    pub const NORMAL: Look = Look { style: Style::Normal, color: rgb(0x1FD49A), tint: 0.3, shape: Shape::Full, gap: 6.0, corner: 14.0, edge: Rim::Line, glow: 0.5 };
 
     pub fn floats(&self) -> bool {
         self.style != Style::Normal && self.shape != Shape::Full
@@ -85,7 +88,11 @@ impl Look {
         let (mine, its) = (to_byte(self.strength()), to_byte(other.strength()));
         let same_color = mine == its && (mine == 0 || self.color == other.color);
         let same_size = self.gap.round() == other.gap.round() && self.corner.round() == other.corner.round();
-        same_color && self.shape == other.shape && (self.shape == Shape::Full || same_size)
+        // A glow in your own color can be seen without any tint too.
+        let same_edge = self.edge == other.edge
+            && (!self.edge.glows() || to_byte(self.glow) == to_byte(other.glow))
+            && (self.edge != Rim::Color || self.color == other.color);
+        same_color && same_edge && self.shape == other.shape && (self.shape == Shape::Full || same_size)
     }
 }
 
@@ -113,7 +120,7 @@ pub struct Popups {
     pub notifications: bool,
     pub hidden_icons: bool,
 
-    pub edge: PopupEdge,
+    pub edge: Rim,
     /// How strong a glowing edge is, from 0 to 1
     pub glow: f64,
     /// How round the corners are
@@ -127,28 +134,39 @@ pub struct Popups {
     pub see_through: f64,
 }
 
+/// The edge of the glass, on the taskbar and on the pop-ups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PopupEdge {
+pub enum Rim {
     None,
     Line,
     /// Glows in the logo's colors
     Glowbar,
-    /// Glows in the color of the pop-ups
+    /// Glows in the color you picked
     Color,
     Rainbow,
 }
 
-impl PopupEdge {
-    pub const ALL: [(PopupEdge, &str); 5] = [
-        (PopupEdge::None, "None"),
-        (PopupEdge::Line, "Line"),
-        (PopupEdge::Glowbar, "Glowbar"),
-        (PopupEdge::Color, "Color"),
-        (PopupEdge::Rainbow, "Rainbow"),
+impl Rim {
+    pub const ALL: [(Rim, &str); 5] = [
+        (Rim::None, "None"),
+        (Rim::Line, "Line"),
+        (Rim::Glowbar, "Glowbar"),
+        (Rim::Color, "Color"),
+        (Rim::Rainbow, "Rainbow"),
     ];
 
     pub fn glows(self) -> bool {
-        !matches!(self, PopupEdge::None | PopupEdge::Line)
+        !matches!(self, Rim::None | Rim::Line)
+    }
+
+    fn note(self) -> i32 {
+        match self {
+            Rim::None => edge::NONE,
+            Rim::Line => edge::LINE,
+            Rim::Glowbar => edge::GLOWBAR,
+            Rim::Color => edge::COLOR,
+            Rim::Rainbow => edge::RAINBOW,
+        }
     }
 }
 
@@ -161,7 +179,7 @@ impl Popups {
         quick_settings: true,
         notifications: true,
         hidden_icons: true,
-        edge: PopupEdge::Glowbar,
+        edge: Rim::Glowbar,
         glow: 0.5,
         corner: 8.0, // like Windows
         has_own_color: false,
@@ -220,17 +238,23 @@ impl Corner {
 }
 
 /// A finished look you can pick with one click. To add one, copy a line and change it.
-pub const READY: [(&str, Look); 6] = [
-    ("Crystal", ready(Style::Clear, 0xFFFFFF, 0.0, Shape::Full, 6.0, 14.0)),
+pub const READY: [(&str, Look); 8] = [
+    ("Aurora", glowing(Rim::Glowbar, 0.55, ready(Style::Blur, 0x06121A, 0.55, Shape::Split, 6.0, 16.0))),
+    ("Crystal", Look { edge: Rim::None, ..ready(Style::Clear, 0xFFFFFF, 0.0, Shape::Full, 6.0, 14.0) }),
     ("Frost", ready(Style::Blur, 0xFFFFFF, 0.14, Shape::Floating, 6.0, 14.0)),
     ("Smoke", ready(Style::Blur, 0x000000, 0.55, Shape::Split, 6.0, 14.0)),
+    ("Neon", glowing(Rim::Rainbow, 0.7, ready(Style::Blur, 0x0A0614, 0.6, Shape::Floating, 6.0, 20.0))),
     ("Ocean", ready(Style::Blur, 0x0060FF, 0.4, Shape::Split, 8.0, 20.0)),
     ("Sunset", ready(Style::Blur, 0xFF4A1F, 0.4, Shape::Floating, 8.0, 20.0)),
     ("Mint", ready(Style::Clear, 0x1FD49A, 0.35, Shape::Split, 4.0, 10.0)),
 ];
 
 const fn ready(style: Style, color: u32, tint: f64, shape: Shape, gap: f64, corner: f64) -> Look {
-    Look { style, color: rgb(color), tint, shape, gap, corner }
+    Look { style, color: rgb(color), tint, shape, gap, corner, ..Look::NORMAL }
+}
+
+const fn glowing(edge: Rim, glow: f64, look: Look) -> Look {
+    Look { edge, glow, ..look }
 }
 
 /// Everything the helper in Explorer needs to know, in the way it wants to hear it.
@@ -251,7 +275,8 @@ pub fn for_helper(look: &Look, corner: &Corner, side: i32) -> notes::Look {
         color: note_color(look.color, look.strength()),
         gap: if floats { look.gap.round() as i32 } else { 0 },
         corner: if floats { look.corner.round() as i32 } else { 0 },
-        light: floats,
+        edge: look.edge.note(),
+        glow: of_a_hundred(look.glow),
         split: floats && look.shape == Shape::Split,
         side,
         clock: match corner.clock {
@@ -281,17 +306,15 @@ pub fn for_popups(popups: &Popups, look: &Look) -> notes::Popup {
         which: which.into_iter().filter(|(is_on, _)| *is_on).map(|(_, bit)| bit).sum(),
         color: note_color(if popups.has_own_color { popups.color } else { look.color }, popups.tint),
         // Never nothing, or you couldn't read what's on them.
-        cover: ((1.0 - popups.see_through * 0.85) * 100.0).round() as i32,
+        cover: of_a_hundred(1.0 - popups.see_through * 0.85),
         corner: popups.corner.round() as i32,
-        edge: match popups.edge {
-            PopupEdge::None => edge::NONE,
-            PopupEdge::Line => edge::LINE,
-            PopupEdge::Glowbar => edge::GLOWBAR,
-            PopupEdge::Color => edge::COLOR,
-            PopupEdge::Rainbow => edge::RAINBOW,
-        },
-        glow: (popups.glow * 100.0).round() as i32,
+        edge: popups.edge.note(),
+        glow: of_a_hundred(popups.glow),
     }
+}
+
+fn of_a_hundred(part: f64) -> i32 {
+    (part * 100.0).round() as i32
 }
 
 fn note_style(style: Style) -> i32 {
@@ -362,6 +385,12 @@ mod tests {
         assert!(clear.looks_like(&Look { color: rgb(0x123456), gap: 3.0, ..clear }));
         assert!(!clear.looks_like(&Look { shape: Shape::Split, ..clear }));
         assert!(Look::NORMAL.looks_like(&Look { tint: 0.9, ..Look::NORMAL }));
+        // The strength of a glow only matters if it glows, and its color only if it's yours.
+        assert!(clear.looks_like(&Look { glow: 0.9, ..clear }));
+        assert!(!clear.looks_like(&Look { edge: Rim::None, ..clear }));
+        let glowing = Look { edge: Rim::Color, ..clear };
+        assert!(!glowing.looks_like(&Look { glow: 0.9, ..glowing }));
+        assert!(!glowing.looks_like(&Look { color: rgb(0x123456), ..glowing }));
         for (i, (_, a)) in READY.iter().enumerate() {
             for (j, (_, b)) in READY.iter().enumerate() {
                 assert_eq!(a.looks_like(b), i == j);

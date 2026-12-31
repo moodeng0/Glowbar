@@ -2,7 +2,7 @@
 //! Windows' own pieces stay where they are, only out of sight, so they can always come back.
 
 use crate::{clock::Clock, glass::{self, Glass, Span}, log, notes::{Look, option, side, style}, safely, windows::*, xaml::{self, Changed}};
-use std::cell::RefCell;
+use std::{cell::RefCell, mem::ManuallyDrop};
 use windows_core::*;
 
 struct Bar {
@@ -26,8 +26,9 @@ struct Bar {
 }
 
 thread_local! {
-    static BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
-    static SLIDING: RefCell<Option<EventRevoker>> = const { RefCell::new(None) };
+    /// Windows takes its own pieces apart before this thread ends, so then there's nothing left to give back.
+    static BARS: RefCell<ManuallyDrop<Vec<Bar>>> = const { RefCell::new(ManuallyDrop::new(Vec::new())) };
+    static SLIDING: RefCell<ManuallyDrop<Option<EventRevoker>>> = const { RefCell::new(ManuallyDrop::new(None)) };
 }
 
 pub fn draw(frame: &FrameworkElement, look: Look) -> Result<()> {
@@ -36,6 +37,14 @@ pub fn draw(frame: &FrameworkElement, look: Look) -> Result<()> {
     }
     BARS.with(|bars| {
         let mut bars = bars.borrow_mut();
+        // A screen you unplugged takes its taskbar with it, so let go of that one.
+        for i in (0..bars.len()).rev() {
+            if bars[i].frame != *frame && xaml::is_gone(&bars[i].frame) {
+                let mut old = bars.swap_remove(i);
+                safely("clearing the taskbar of a screen that's gone", || old.undo());
+                log!("a taskbar is gone");
+            }
+        }
         let at = bars.iter().position(|bar| bar.frame == *frame);
         // Windows sometimes makes a new background. Then it's a new taskbar to us.
         let at = match at {
@@ -77,7 +86,7 @@ fn moved() {
         SLIDING.with(|sliding| {
             let Ok(mut sliding) = sliding.try_borrow_mut() else { return };
             if sliding.is_none() {
-                *sliding = CompositionTarget::Rendering(|_, _| slide()).ok();
+                **sliding = CompositionTarget::Rendering(|_, _| slide()).ok();
             }
         });
     }
@@ -177,7 +186,8 @@ impl Bar {
 
     fn corner(&self) -> Option<FrameworkElement> {
         xaml::children(self.icons.as_ref()?).find_map(|child| {
-            if xaml::kind(&child) == "Taskbar.TaskbarExtensionElement" { xaml::find_named(&child, 4, "SystemTrayFrameGrid") } else { None }
+            let is_corner = xaml::kind(&child) == "Taskbar.TaskbarExtensionElement" || cfg!(feature = "dev") && xaml::name(&child) == "GlowbarCorner";
+            if is_corner { xaml::find_named(&child, 4, "SystemTrayFrameGrid") } else { None }
         })
     }
 

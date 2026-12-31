@@ -62,6 +62,11 @@ impl Changed {
     }
 }
 
+/// True if Windows doesn't show this piece anywhere anymore.
+pub fn is_gone(element: &FrameworkElement) -> bool {
+    element.cast::<IFrameworkElement7>().and_then(|e| e.IsLoaded()).is_ok_and(|is_loaded| !is_loaded)
+}
+
 /// Where a piece is, seen from another one: left, top, width, height.
 pub fn place(of: &FrameworkElement, seen_from: &FrameworkElement) -> Result<[f64; 4]> {
     let at = of.cast::<IUIElement>()?.TransformToVisual(&seen_from.cast::<UIElement>()?)?.TransformPoint(Point { x: 0.0, y: 0.0 })?;

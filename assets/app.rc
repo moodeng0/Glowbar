@@ -14,9 +14,11 @@ FILETYPE 1
     {
         BLOCK "040904B0"
         {
-            VALUE "CompanyName", "Glowbar"
+            VALUE "CompanyName", "Glowware"
             VALUE "FileDescription", "Glowbar"
             VALUE "FileVersion", VERSION_TEXT(VERSION)
+            VALUE "InternalName", "Glowbar"
+            VALUE "LegalCopyright", "Free and open source (GPL-3.0), github.com/moodeng0/Glowbar"
             VALUE "OriginalFilename", "Glowbar.exe"
             VALUE "ProductName", "Glowbar"
             VALUE "ProductVersion", VERSION_TEXT(VERSION)
